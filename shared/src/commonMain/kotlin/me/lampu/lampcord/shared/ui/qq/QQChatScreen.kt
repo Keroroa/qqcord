@@ -9,7 +9,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,7 +21,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -112,8 +110,7 @@ fun computeQQUnreadJumpInfo(
 
 /**
  * NTQQ 9.x Chat Room Screen:
- * - QQ-style top bar with back button + total unread pill, centered/clean title + online/server subtitle,
- *   search button, and hamburger menu opening chat details / members.
+ * - Adaptive top bar with unread count, title, status, search and overflow actions.
  * - Left/right speech bubbles with 5-minute centered time dividers.
  * - Full reuse of Lampcord's ChatInputBar, ForumPostList, MemberList, TypingIndicator, and ReadState auto-ack.
  */
@@ -151,7 +148,6 @@ fun QQChatScreen(
 
     var showMembersSheet by remember(channel.id) { mutableStateOf(false) }
     var showChannelSwitcherSheet by remember(channel.id) { mutableStateOf(false) }
-    var showChannelStyleMenu by remember(channel.id) { mutableStateOf(false) }
     var showGlossaryExtractSheet by remember(channel.id) { mutableStateOf(false) }
     var showChatSummarySheet by remember(channel.id) { mutableStateOf(false) }
     var smartReplyTargetMessage by remember(channel.id) { mutableStateOf<Message?>(null) }
@@ -420,301 +416,58 @@ fun QQChatScreen(
         }
     }
 
-    val isFavorite = favoritesStore.isFavorite(channelId)
-
     Box(modifier = Modifier.fillMaxSize().background(palette.chatBackground)) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-        ) {
-            // NTQQ 9.x Chat Top Bar
-            Surface(
-                color = palette.topBarBackground,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Back + Unread count pill (classic QQ detail)
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable {
-                                if (navigationStore.selectedThread != null) {
-                                    navigationStore.selectedThread = null
-                                } else {
-                                    onBack()
-                                }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack(),
-                            contentDescription = "返回",
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        if (totalUnreadBadge > 0) {
-                            Spacer(Modifier.width(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 20.dp, minHeight = 18.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(palette.searchBarBackground)
-                                    .padding(horizontal = 5.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (totalUnreadBadge > 99) "99+" else totalUnreadBadge.toString(),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.width(4.dp))
-
-                    // Title + status/server subtitle (tapping title opens sibling channel quick-switcher for guild chats!)
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                if (guild != null) {
-                                    showChannelSwitcherSheet = true
-                                } else {
-                                    showMembersSheet = true
-                                }
-                            }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = headerTitle,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (guild != null) {
-                                Spacer(Modifier.width(2.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.ExpandMore(),
-                                    contentDescription = "切换频道",
-                                    tint = palette.textSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                        if (!headerSubtitle.isNullOrBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (typingSubtitle == null && activeChannel.type == 1 && peerStatus != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(qqStatusColor(peerStatus, palette))
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(
-                                    text = headerSubtitle,
-                                    fontSize = 11.sp,
-                                    color = if (typingSubtitle != null) palette.brandBlue else palette.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    // Per-channel quick auto-translate toggle (tap = toggle ON/OFF, long-press = pick translation style!)
-                    val parentCategoryName = activeChannel.parent_id?.let { allGuildChannels[it]?.name }
-                    val channelTranslationCtx = remember(
-                        channelId,
-                        guild?.name,
-                        parentCategoryName,
-                        activeChannel.name,
-                        activeChannel.topic,
-                        activeChannel.type
-                    ) {
+        Column(Modifier.fillMaxSize()) {
+            key(channelId) {
+                QQChatTopBar(
+                    title = headerTitle,
+                    subtitle = headerSubtitle,
+                    isTyping = typingSubtitle != null,
+                    presenceColor = if (typingSubtitle == null && activeChannel.type == 1 && peerStatus != null) {
+                        qqStatusColor(peerStatus, palette)
+                    } else null,
+                    canSwitchChannel = guild != null,
+                    unreadCount = totalUnreadBadge,
+                    onBack = {
+                        if (navigationStore.selectedThread != null) navigationStore.selectedThread = null
+                        else onBack()
+                    },
+                    onTitleClick = {
+                        if (guild != null) showChannelSwitcherSheet = true
+                        else showMembersSheet = true
+                    },
+                    onOpenSearch = onOpenSearch
+                ) { searchInMenu, dismiss ->
+                    val context = remember(activeChannel, guild?.name, activeChannel.parent_id?.let { allGuildChannels[it]?.name }) {
                         ChannelTranslationContext(
                             channelId = channelId,
                             guildName = guild?.name,
-                            categoryName = parentCategoryName,
+                            categoryName = activeChannel.parent_id?.let { allGuildChannels[it]?.name },
                             channelName = activeChannel.name,
                             channelTopic = activeChannel.topic,
                             channelType = activeChannel.type
                         )
                     }
-                    val autoDetectedStyle = remember(channelTranslationCtx) {
-                        AiTranslationService.detectChannelStyle(channelTranslationCtx)
-                    }
-                    val effectiveChannelStyle = remember(
-                        channelTranslationCtx,
-                        settingsStore.aiTranslateStyleMode,
-                        settingsStore.aiTranslateChannelStylesJson
-                    ) {
-                        aiTranslationStore.resolveEffectiveStyle(channelTranslationCtx)
-                    }
-                    val channelStyleOverride = remember(channelId, settingsStore.aiTranslateChannelStylesJson) {
-                        aiTranslationStore.channelStyleOverride(channelId)
-                    }
-                    val channelAutoTranslateOn = remember(
-                        channelId,
-                        settingsStore.aiTranslateEnabled,
-                        settingsStore.aiTranslateAuto,
-                        settingsStore.aiTranslateChannelOverridesJson
-                    ) {
-                        aiTranslationStore.isAutoTranslateEffective(channelId)
-                    }
-                    Box {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (channelAutoTranslateOn) palette.brandBlueSoft else Color.Transparent,
-                            modifier = Modifier
-                                .padding(horizontal = 2.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .combinedClickable(
-                                    onClick = {
-                                        val nowOn = aiTranslationStore.toggleChannelAutoTranslate(channelId)
-                                        if (nowOn && settingsStore.aiTranslateEngine == "AI_API" && settingsStore.aiTranslateApiKey.isBlank()) {
-                                            showToast("已开启本频道翻译；请先在翻译设置填写 API Key 或切换免费谷歌翻译")
-                                        } else {
-                                            showToast(
-                                                if (nowOn) "本频道自动翻译已开启（${effectiveChannelStyle.shortLabel}风）"
-                                                else "本频道已切为手动翻译"
-                                            )
-                                        }
-                                    },
-                                    onLongClick = { showChannelStyleMenu = true }
-                                )
-                        ) {
-                            Text(
-                                text = if (channelAutoTranslateOn) "译·${effectiveChannelStyle.shortLabel}" else "译",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (channelAutoTranslateOn) palette.brandBlue else palette.textSecondary,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showChannelStyleMenu,
-                            onDismissRequest = { showChannelStyleMenu = false }
-                        ) {
-                            val isAutoMode = channelStyleOverride.isNullOrBlank()
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "${if (isAutoMode) "✓ " else ""}自动匹配（当前：${autoDetectedStyle.shortLabel}）",
-                                        fontSize = 13.sp,
-                                        fontWeight = if (isAutoMode) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                },
-                                onClick = {
-                                    aiTranslationStore.setChannelStyleOverride(channelId, "AUTO")
-                                    showChannelStyleMenu = false
-                                    showToast("本频道已恢复自动风格匹配（${autoDetectedStyle.shortLabel}）")
-                                }
-                            )
-                            listOf(
-                                TranslationStyle.CASUAL,
-                                TranslationStyle.TECH,
-                                TranslationStyle.GAMING,
-                                TranslationStyle.FORMAL
-                            ).forEach { style ->
-                                val selected = channelStyleOverride.equals(style.code, ignoreCase = true)
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "${if (selected) "✓ " else ""}${style.label}",
-                                            fontSize = 13.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                        )
-                                    },
-                                    onClick = {
-                                        aiTranslationStore.setChannelStyleOverride(channelId, style.code)
-                                        showChannelStyleMenu = false
-                                        showToast("本频道翻译风格已固定为：${style.label}")
-                                    }
-                                )
+                    val effectiveStyle = aiTranslationStore.resolveEffectiveStyle(context)
+                    QQChatActions(
+                        onSearch = if (searchInMenu) onOpenSearch else null,
+                        onDetails = if (activeChannel.type == 15) null else ({ showMembersSheet = true }),
+                        isFavorite = favoritesStore.isFavorite(channelId),
+                        onFavorite = { favoritesStore.toggle(channelId) },
+                        onSummary = { showChatSummarySheet = true },
+                        onGlossary = { showGlossaryExtractSheet = true },
+                        autoTranslate = aiTranslationStore.isAutoTranslateEffective(channelId),
+                        onToggleTranslation = {
+                            val enabled = aiTranslationStore.toggleChannelAutoTranslate(channelId)
+                            if (enabled && settingsStore.aiTranslateEngine == "AI_API" && settingsStore.aiTranslateApiKey.isBlank()) {
+                                showToast("已开启本频道翻译，请在翻译设置填写 API Key 或切换到谷歌翻译")
                             }
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "⚡ AI 爬楼速览（总结近期/未读要点）",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.brandBlue
-                                    )
-                                },
-                                onClick = {
-                                    showChannelStyleMenu = false
-                                    showChatSummarySheet = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "✨ 总结本频道术语 / 黑话入库",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.brandBlue
-                                    )
-                                },
-                                onClick = {
-                                    showChannelStyleMenu = false
-                                    showGlossaryExtractSheet = true
-                                }
-                            )
-                        }
-                    }
-
-                    IconButton(onClick = { showChatSummarySheet = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome(),
-                            contentDescription = "AI 爬楼速览",
-                            tint = palette.brandBlue,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    IconButton(onClick = { favoritesStore.toggle(channelId) }) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin(),
-                            contentDescription = if (isFavorite) "取消收藏" else "收藏频道",
-                            tint = if (isFavorite) palette.brandBlue else palette.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(onClick = onOpenSearch) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search(),
-                            contentDescription = "搜索消息",
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    if (activeChannel.type != 15) {
-                        IconButton(onClick = { showMembersSheet = true }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Menu(),
-                                contentDescription = "聊天详情",
-                                tint = palette.textPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
+                        },
+                        effectiveStyle = effectiveStyle,
+                        styleOverride = aiTranslationStore.channelStyleOverride(channelId),
+                        onSelectStyle = { aiTranslationStore.setChannelStyleOverride(channelId, it) },
+                        dismiss = dismiss
+                    )
                 }
             }
 

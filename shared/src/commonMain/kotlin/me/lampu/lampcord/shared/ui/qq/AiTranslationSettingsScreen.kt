@@ -468,7 +468,7 @@ fun AiTranslationSettingsContent(
                 HorizontalDivider()
 
                 Text(
-                    text = "翻译风格策略（聊天顶栏长按「译」可单独覆盖当前频道）",
+                    text = "翻译风格策略（在聊天页点「⋯」→「翻译风格」可单独设置当前频道）",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
