@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -152,6 +154,8 @@ import me.lampu.lampcord.shared.i18n.LANGUAGE_SYSTEM
 import me.lampu.lampcord.shared.i18n.SUPPORTED_LANGUAGES
 import me.lampu.lampcord.shared.model.LoginFailure
 import me.lampu.lampcord.shared.model.LoginResponse
+import me.lampu.lampcord.shared.state.AddAccountResult
+import me.lampu.lampcord.shared.state.SavedAccount
 import me.lampu.lampcord.shared.state.SessionManager
 import me.lampu.lampcord.shared.state.SettingsStore
 import me.lampu.lampcord.shared.ui.components.ContainedLoadingIndicator
@@ -190,6 +194,9 @@ fun LoginScreen(
     tokenStore: me.lampu.lampcord.shared.state.TokenStore = koinInject(),
     onBack: (() -> Unit)? = null,
     connectOnSuccess: Boolean = true,
+    isAddAccountMode: Boolean = false,
+    initialLogin: String = "",
+    reauthAccountName: String = "",
     onLoginSuccess: () -> Unit
 ) {
     val isMobile = remember {
@@ -199,8 +206,14 @@ fun LoginScreen(
     var step by remember { mutableStateOf(LoginStep.Credentials) }
     var showOtherOptions by remember { mutableStateOf(false) }
     var showLanguagePicker by remember { mutableStateOf(false) }
+    var showClashAccelerator by remember { mutableStateOf(false) }
+    var activateAfterAdd by remember(connectOnSuccess) { mutableStateOf(connectOnSuccess) }
+    var pendingRemoveSaved by remember { mutableStateOf<SavedAccount?>(null) }
+    val clashStore: me.lampu.lampcord.shared.clash.ClashProxyStore = koinInject()
+    val savedAccounts by tokenStore.accountsFlow.collectAsState()
+    val orderedSavedAccounts = remember(savedAccounts) { tokenStore.orderedAccounts() }
 
-    var login by remember { mutableStateOf("") }
+    var login by remember(initialLogin) { mutableStateOf(initialLogin) }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var token by remember { mutableStateOf("") }
@@ -240,18 +253,23 @@ fun LoginScreen(
     val phoneUnsupportedError = stringResource(Res.string.lampcord_login_forgot_phone_unsupported)
 
     suspend fun completeAuth(tokenValue: String): Boolean {
-        return if (connectOnSuccess) {
-            sessionManager.connect(tokenValue)
-            onLoginSuccess()
-            true
-        } else {
-            val user = sessionManager.authApi.getCurrentUser(tokenValue)
-            if (user != null) {
-                tokenStore.addAccount(tokenValue, user)
+        val shouldActivate = if (isAddAccountMode) activateAfterAdd else connectOnSuccess
+        return when (val res = sessionManager.addAccountWithToken(tokenValue, activateImmediately = shouldActivate)) {
+            is AddAccountResult.Activated,
+            is AddAccountResult.SavedOnly -> {
                 onLoginSuccess()
                 true
-            } else {
+            }
+            AddAccountResult.InvalidToken -> {
                 errorMessage = loginFailedError
+                false
+            }
+            AddAccountResult.RateLimited -> {
+                errorMessage = "请求过于频繁，请稍后再试"
+                false
+            }
+            is AddAccountResult.NetworkError -> {
+                errorMessage = res.message
                 false
             }
         }
@@ -533,7 +551,9 @@ fun LoginScreen(
     LaunchedEffect(remoteAuthState) {
         val state = remoteAuthState
         if (state is RemoteAuthState.Finished && state != staleRemoteAuth) {
-            if (!completeAuth(state.token)) remoteAuthClient.reportFailure(loginFailedError)
+            busy {
+                if (!completeAuth(state.token)) remoteAuthClient.reportFailure(loginFailedError)
+            }
         }
     }
 
@@ -549,6 +569,13 @@ fun LoginScreen(
     }
 
     PlatformBackHandler(enabled = backAction != null) { backAction?.invoke() }
+
+    if (showClashAccelerator) {
+        me.lampu.lampcord.shared.ui.qq.ClashAcceleratorScreen(
+            onBack = { showClashAccelerator = false }
+        )
+        return
+    }
 
     Surface(
         modifier = modifier
@@ -566,6 +593,56 @@ fun LoginScreen(
         color = MaterialTheme.colorScheme.background
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 8.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                backAction?.let { onBackClick ->
+                    IconButton(
+                        onClick = onBackClick,
+                        modifier = Modifier.handCursor()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowBack(),
+                            contentDescription = stringResource(Res.string.back_to_login)
+                        )
+                    }
+                }
+                if (clashStore.isSupported) {
+                    Surface(
+                        onClick = { showClashAccelerator = true },
+                        shape = CircleShape,
+                        color = if (clashStore.isEnabled) {
+                            Color(0xFF23C559).copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = me.lampu.lampcord.shared.ui.icons.Icons.Rounded.Public(),
+                                contentDescription = "节点加速",
+                                tint = if (clashStore.isEnabled) Color(0xFF23C559) else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (clashStore.isEnabled) "已加速" else "节点加速",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (clashStore.isEnabled) Color(0xFF23C559) else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
             IconButton(
                 onClick = { showLanguagePicker = true },
                 modifier = Modifier
@@ -580,30 +657,15 @@ fun LoginScreen(
                 )
             }
 
-            backAction?.let { onBack ->
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .statusBarsPadding()
-                        .padding(12.dp)
-                        .handCursor()
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowBack(),
-                        contentDescription = stringResource(Res.string.back_to_login)
-                    )
-                }
-            }
-
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .widthIn(max = 480.dp)
                     .fillMaxWidth()
+                    .statusBarsPadding()
                     .imePadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
+                    .padding(start = 24.dp, end = 24.dp, top = 56.dp, bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
@@ -618,6 +680,99 @@ fun LoginScreen(
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
+
+                if (reauthAccountName.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF0099FF).copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "正在重新验证账号「$reauthAccountName」，请输入对应邮箱/手机号或 Token",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                if (isAddAccountMode) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (activateAfterAdd) "添加后立即切换到该账号" else "仅保存到账号列表（保持当前登录）",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (activateAfterAdd) {
+                                        "验证成功后自动清空当前状态并切换"
+                                    } else {
+                                        "不会断开当前会话，稍后可随时一键切换"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = activateAfterAdd,
+                                enabled = !isLoading,
+                                onCheckedChange = { activateAfterAdd = it }
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                } else if (onBack == null && step == LoginStep.Credentials && orderedSavedAccounts.isNotEmpty()) {
+                    me.lampu.lampcord.shared.ui.qq.QQSavedAccountsQuickList(
+                        accounts = orderedSavedAccounts,
+                        enabled = !isLoading,
+                        onSelectAccount = { acc ->
+                            if (acc.isExpired || acc.token.isBlank()) {
+                                // Discord /auth/login accepts email or phone (not username)
+                                login = acc.user.email?.takeIf { it.isNotBlank() }.orEmpty()
+                                clearError()
+                                val label = acc.user.global_name?.takeIf { it.isNotBlank() } ?: acc.user.username ?: "该账号"
+                                errorMessage = "账号「$label」凭证已失效，请输入对应邮箱/手机号或 Token 重新登录"
+                            } else {
+                                sessionManager.switchToAccount(acc.user.id)
+                            }
+                        },
+                        onRequestRemove = { acc -> pendingRemoveSaved = acc }
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                pendingRemoveSaved?.let { target ->
+                    val label = target.user.global_name ?: target.user.username ?: "该账号"
+                    AlertDialog(
+                        onDismissRequest = { pendingRemoveSaved = null },
+                        title = { Text("移出本地账号列表", fontWeight = FontWeight.Bold) },
+                        text = { Text("仅移除「$label」在本设备保存的快捷登录记录，不会注销远端登录状态。") },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    pendingRemoveSaved = null
+                                    sessionManager.removeSavedAccount(target.user.id, switchToNextIfCurrent = false)
+                                }
+                            ) { Text("确认移除") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingRemoveSaved = null }) { Text("取消") }
+                        }
+                    )
+                }
 
                 AnimatedContent(
                     targetState = step,

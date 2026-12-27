@@ -17,7 +17,9 @@ import io.ktor.client.statement.HttpReceivePipeline
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.util.AttributeKey
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlin.concurrent.Volatile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -33,29 +35,49 @@ import me.lampu.lampcord.shared.utils.Logging as SharedLogging
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
+data class UnauthorizedEvent(
+    val token: String,
+    val sessionEpoch: Long
+) {
+    override fun toString(): String = "UnauthorizedEvent(token=***, sessionEpoch=$sessionEpoch)"
+}
+
+private val SessionEpochAttrKey = AttributeKey<Long>("qqcord_session_epoch")
+
 class RestClient(
     val httpClient: HttpClient,
     val json: Json
 ) {
+    @Volatile
     var token: String? = null
+        private set
+
+    @Volatile
+    var sessionEpoch: Long = 0L
         private set
 
     fun closeClient() {
         httpClient.close()
     }
 
-    val unauthorizedEvents = MutableSharedFlow<String>()
+    val unauthorizedEvents = MutableSharedFlow<UnauthorizedEvent>(extraBufferCapacity = 32)
 
     init {
         httpClient.receivePipeline.intercept(HttpReceivePipeline.Before) { response ->
             // Only an authenticated request that was rejected means this session is dead.
-            // A 401 from a login/MFA request must not log out the account already in use.
-            // Emit the rejected token so a stale request cannot log out a newer session.
+            // A 401 from a login/MFA/verify-token request must not log out the account already in use.
+            // Emit the rejected token + sessionEpoch so stale requests (even after A->B->A)
+            // cannot log out a newer session.
             val authHeader = response.call.request.headers[HttpHeaders.Authorization]
+            val requestEpoch = response.call.request.attributes.getOrNull(SessionEpochAttrKey)
             val path = response.call.request.url.encodedPath
             val isRemoteAuth = path.contains("/users/@me/remote-auth")
-            if (response.status == HttpStatusCode.Unauthorized && authHeader != null && !isRemoteAuth) {
-                unauthorizedEvents.emit(authHeader)
+            if (response.status == HttpStatusCode.Unauthorized &&
+                authHeader != null &&
+                requestEpoch != null &&
+                !isRemoteAuth
+            ) {
+                unauthorizedEvents.emit(UnauthorizedEvent(token = authHeader.trim(), sessionEpoch = requestEpoch))
             }
             proceedWith(response)
         }
@@ -69,7 +91,8 @@ class RestClient(
     val heartbeatSessionId = randomUUID()
     val launchSignature = (getCurrentTimeMillis() * 1_000_000L).toString()
 
-    fun setToken(token: String?) {
+    fun setToken(token: String?, epoch: Long = sessionEpoch) {
+        this.sessionEpoch = epoch
         this.token = token
     }
 
@@ -136,7 +159,12 @@ fun HttpRequestBuilder.standardHeaders(rest: RestClient) {
     header("Accept-Language", "en-US,en;q=0.9")
     header("X-Super-Properties", rest.getSuperProperties())
     header("X-Discord-Locale", "en-US")
-    rest.token?.let { header(HttpHeaders.Authorization, it) }
+    val boundEpoch = rest.sessionEpoch
+    val boundToken = rest.token
+    if (boundToken != null) {
+        header(HttpHeaders.Authorization, boundToken)
+        attributes.put(SessionEpochAttrKey, boundEpoch)
+    }
 }
 
 fun HttpRequestBuilder.loginHeaders(rest: RestClient, fingerprint: String? = null) {

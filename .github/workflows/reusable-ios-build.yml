@@ -140,9 +140,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact-prefix }}ios-ipa
-          path: dist/Lampcord.ipa
+          path: |
+            dist/QQCord-v*-ios-unsigned.ipa
+            dist/Lampcord.ipa
           if-no-files-found: error
-          retention-days: 4
+          retention-days: 14
 
       - name: Upload iOS simulator artifact
         if: ${{ inputs.upload-artifact && !inputs.build-ipa }}

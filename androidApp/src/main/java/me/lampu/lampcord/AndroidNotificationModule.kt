@@ -13,7 +13,8 @@ val androidNotificationModule = module {
             context = androidContext(),
             notificationStore = get(),
             userStore = get(),
-            scope = CoroutineScope(Dispatchers.Main)
+            scope = CoroutineScope(Dispatchers.Main),
+            tokenStore = get()
         )
     }
     single<PushTokenRegistrar> { AndroidPushTokenRegistrar(get()) }

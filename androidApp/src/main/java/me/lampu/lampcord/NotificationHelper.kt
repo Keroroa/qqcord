@@ -34,6 +34,7 @@ object NotificationHelper {
     const val EXTRA_CHANNEL_ID = "me.lampu.lampcord.extra.CHANNEL_ID"
     const val EXTRA_GUILD_ID = "me.lampu.lampcord.extra.GUILD_ID"
     const val EXTRA_MESSAGE_ID = "me.lampu.lampcord.extra.MESSAGE_ID"
+    const val EXTRA_ACCOUNT_ID = "me.lampu.lampcord.extra.ACCOUNT_ID"
     const val KEY_TEXT_REPLY = "me.lampu.lampcord.key.TEXT_REPLY"
 
     private const val TAG = "notifications"
@@ -195,11 +196,17 @@ object NotificationHelper {
         return output
     }
 
-    fun buildContentIntent(context: Context, channelId: String, guildId: String?): PendingIntent {
+    fun buildContentIntent(
+        context: Context,
+        channelId: String,
+        guildId: String?,
+        accountId: String? = null
+    ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CHANNEL_ID, channelId)
             putExtra(EXTRA_GUILD_ID, guildId)
+            if (!accountId.isNullOrBlank()) putExtra(EXTRA_ACCOUNT_ID, accountId)
         }
         return PendingIntent.getActivity(
             context,
@@ -209,10 +216,16 @@ object NotificationHelper {
         )
     }
 
-    fun buildBubbleIntent(context: Context, channelId: String, guildId: String?): PendingIntent {
+    fun buildBubbleIntent(
+        context: Context,
+        channelId: String,
+        guildId: String?,
+        accountId: String? = null
+    ): PendingIntent {
         val intent = Intent(context, BubbleActivity::class.java).apply {
             putExtra(EXTRA_CHANNEL_ID, channelId)
             putExtra(EXTRA_GUILD_ID, guildId)
+            if (!accountId.isNullOrBlank()) putExtra(EXTRA_ACCOUNT_ID, accountId)
         }
         return PendingIntent.getActivity(
             context,
@@ -235,11 +248,17 @@ object NotificationHelper {
         )
     }
 
-    fun buildReplyAction(context: Context, channelId: String, guildId: String?): NotificationCompat.Action {
+    fun buildReplyAction(
+        context: Context,
+        channelId: String,
+        guildId: String?,
+        accountId: String? = null
+    ): NotificationCompat.Action {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_REPLY
             putExtra(EXTRA_CHANNEL_ID, channelId)
             putExtra(EXTRA_GUILD_ID, guildId)
+            if (!accountId.isNullOrBlank()) putExtra(EXTRA_ACCOUNT_ID, accountId)
         }
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -257,12 +276,19 @@ object NotificationHelper {
         ).addRemoteInput(remoteInput).setAllowGeneratedReplies(true).build()
     }
 
-    fun buildMarkReadAction(context: Context, channelId: String, guildId: String?, messageId: String): NotificationCompat.Action {
+    fun buildMarkReadAction(
+        context: Context,
+        channelId: String,
+        guildId: String?,
+        messageId: String,
+        accountId: String? = null
+    ): NotificationCompat.Action {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_MARK_READ
             putExtra(EXTRA_CHANNEL_ID, channelId)
             putExtra(EXTRA_GUILD_ID, guildId)
             putExtra(EXTRA_MESSAGE_ID, messageId)
+            if (!accountId.isNullOrBlank()) putExtra(EXTRA_ACCOUNT_ID, accountId)
         }
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -284,12 +310,20 @@ object NotificationHelper {
         return builder.build()
     }
 
-    fun publishConversationShortcut(context: Context, channelId: String, guildId: String?, conversationName: String, avatar: Bitmap?) {
+    fun publishConversationShortcut(
+        context: Context,
+        channelId: String,
+        guildId: String?,
+        conversationName: String,
+        avatar: Bitmap?,
+        accountId: String? = null
+    ) {
         val intent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_CHANNEL_ID, channelId)
             putExtra(EXTRA_GUILD_ID, guildId)
+            if (!accountId.isNullOrBlank()) putExtra(EXTRA_ACCOUNT_ID, accountId)
         }
         val shortcut = ShortcutInfoCompat.Builder(context, shortcutIdFor(channelId))
             .setShortLabel(conversationName)
@@ -312,6 +346,7 @@ object NotificationHelper {
 
     fun dismissAll(context: Context) {
         NotificationManagerCompat.from(context).cancelAll()
-        NotificationMessageCache.activeChannelIds().forEach { NotificationMessageCache.clearChannel(it) }
+        NotificationMessageCache.clearAll()
+        runCatching { ShortcutManagerCompat.removeAllDynamicShortcuts(context) }
     }
 }

@@ -155,6 +155,9 @@ class GatewayManager(
     var sessionId: String? = null
     private var resumeGatewayUrl: String? = null
     private var connectionToken: String? = null
+    private val connectionLock = me.lampu.lampcord.shared.utils.PlatformLock()
+    @Volatile private var activeConnectionId: Long = 0L
+    @Volatile private var activeSessionEpoch: Long = 0L
 
     private val qosState = QosState()
     private val qosLock = me.lampu.lampcord.shared.utils.PlatformLock()
@@ -195,14 +198,33 @@ class GatewayManager(
         return urls
     }
 
-    fun connect(token: String) {
-        if (connectionToken != token) {
-            clearSession()
-            connectionToken = token
+    fun connect(token: String, sessionEpoch: Long = activeSessionEpoch) {
+        connectInternal(token = token, sessionEpoch = sessionEpoch, expectedConnId = null)
+    }
+
+    private fun connectInternal(token: String, sessionEpoch: Long, expectedConnId: Long?) {
+        val connId = me.lampu.lampcord.shared.utils.platformSynchronized(connectionLock) {
+            // Reject stale connect calls from older session epochs (e.g. delayed proxy reconnect)
+            if (sessionEpoch < activeSessionEpoch) {
+                Logging.d("Gateway", "Ignoring stale connect (epoch=$sessionEpoch < active=$activeSessionEpoch)")
+                return@platformSynchronized -1L
+            }
+            if (expectedConnId != null && (expectedConnId != activeConnectionId || sessionEpoch != activeSessionEpoch)) {
+                Logging.d("Gateway", "Ignoring stale reconnect (conn=$expectedConnId != active=$activeConnectionId)")
+                return@platformSynchronized -1L
+            }
+            if (connectionToken != token || activeSessionEpoch != sessionEpoch) {
+                clearSession()
+                connectionToken = token
+            }
+            activeSessionEpoch = sessionEpoch
+            val id = ++activeConnectionId
+            destroyLocked(advanceConnectionId = false)
+            id
         }
-        destroy()
-        Logging.i("Gateway", "Connecting to Discord Gateway...")
-        connectionJob = scope.launch {
+        if (connId < 0L) return
+        Logging.i("Gateway", "Connecting to Discord Gateway (epoch=$sessionEpoch, conn=$connId)...")
+        val launched = scope.launch {
             clearQueues()
             try {
                 val gatewayUrl = authApi.getGatewayUrl() ?: "wss://gateway.discord.gg"
@@ -226,7 +248,7 @@ class GatewayManager(
                     }
                 }
 
-                startHelloTimeout(token)
+                startHelloTimeout(token, sessionEpoch, connId)
 
                 var connected = false
                 for (url in sessionUrls(defaultUrl)) {
@@ -253,29 +275,38 @@ class GatewayManager(
                             sendTimes.clear()
                             val sender = launch { drainQueue(this@webSocket) }
 
-                            while (isActive) {
+                            while (isActive && connId == activeConnectionId) {
                                 try {
                                     val frame = incoming.receive()
+                                    if (connId != activeConnectionId) break
                                     if (frame is Frame.Text) {
-                                        val payload = decodePayload(frame.readText())
+                                        val payload = decodePayload(frame.readText()).also {
+                                            it.authToken = token
+                                            it.sessionEpoch = sessionEpoch
+                                        }
                                         lastSequence = payload.s ?: lastSequence
-                                        handlePayload(payload, token)
-                                        if (payload.op == OP_DISPATCH) _events.emit(payload)
+                                        handlePayload(payload, token, sessionEpoch, connId)
+                                        if (payload.op == OP_DISPATCH && connId == activeConnectionId) {
+                                            _events.emit(payload)
+                                        }
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: ClosedReceiveChannelException) {
                                     Logging.w("Gateway", "WebSocket terminated unexpectedly", e)
                                     val reason = withTimeoutOrNull(2.seconds) { closeReason.await() }
-                                    handleClose(reason?.code?.toInt())
-                                    when (reason?.code?.toInt()) {
-                                        4003, 4004 -> {
-                                            _events.emit(
-                                                GatewayPayload(op = -1, t = "AUTH_FAILED").also {
-                                                    it.authToken = token
-                                                }
-                                            )
-                                            disconnect("auth failed ${reason.code}")
+                                    if (connId == activeConnectionId) {
+                                        handleClose(reason?.code?.toInt())
+                                        when (reason?.code?.toInt()) {
+                                            4003, 4004 -> {
+                                                _events.emit(
+                                                    GatewayPayload(op = -1, t = "AUTH_FAILED").also {
+                                                        it.authToken = token
+                                                        it.sessionEpoch = sessionEpoch
+                                                    }
+                                                )
+                                                disconnect("auth failed ${reason.code}")
+                                            }
                                         }
                                     }
                                     break
@@ -288,7 +319,9 @@ class GatewayManager(
                             val reason = withContext(NonCancellable) {
                                 withTimeoutOrNull(1.seconds) { closeReason.await() }
                             }
-                            handleClose(reason?.code?.toInt())
+                            if (connId == activeConnectionId) {
+                                handleClose(reason?.code?.toInt())
+                            }
                             Logging.w("Gateway", "WebSocket closed: code=${reason?.code} reason=${reason?.message}")
                         }
                         break
@@ -304,26 +337,41 @@ class GatewayManager(
             } catch (e: Exception) {
                 Logging.e("Gateway", "Connection failed", e)
             } finally {
-                Logging.i("Gateway", "Cleaning up connection...")
-                session = null
-                authenticated = false
-                stopHeartbeat()
-                stopForegroundWatcher()
-                stopTimeSpentUpdates()
-                stopHelloTimeout()
+                if (connId == activeConnectionId) {
+                    Logging.i("Gateway", "Cleaning up connection (epoch=$sessionEpoch, conn=$connId)...")
+                    session = null
+                    authenticated = false
+                    stopHeartbeat()
+                    stopForegroundWatcher()
+                    stopTimeSpentUpdates()
+                    stopHelloTimeout()
 
-                if (isActive) {
-                    reconnectAttempt++
-                    val delay = (1.seconds * (1 shl (reconnectAttempt - 1).coerceAtMost(5))).coerceAtMost(maxReconnectDelay)
-                    Logging.i("Gateway", "Reconnecting in $delay (attempt $reconnectAttempt)...")
-                    delay(delay)
-                    if (!NetworkMonitor.isOnline.value) {
-                        Logging.i("Gateway", "Offline. Waiting for network...")
-                        NetworkMonitor.isOnline.first { it }
-                        reconnectAttempt = 0
+                    if (isActive && connId == activeConnectionId) {
+                        reconnectAttempt++
+                        val delay = (1.seconds * (1 shl (reconnectAttempt - 1).coerceAtMost(5))).coerceAtMost(maxReconnectDelay)
+                        Logging.i("Gateway", "Reconnecting in $delay (attempt $reconnectAttempt)...")
+                        delay(delay)
+                        if (connId == activeConnectionId) {
+                            if (!NetworkMonitor.isOnline.value) {
+                                Logging.i("Gateway", "Offline. Waiting for network...")
+                                NetworkMonitor.isOnline.first { it }
+                                reconnectAttempt = 0
+                            }
+                            if (connId == activeConnectionId) {
+                                connect(token, sessionEpoch)
+                            }
+                        }
                     }
-                    connect(token)
+                } else {
+                    Logging.d("Gateway", "Skipping stale connection cleanup (conn=$connId, active=$activeConnectionId)")
                 }
+            }
+        }
+        me.lampu.lampcord.shared.utils.platformSynchronized(connectionLock) {
+            if (connId == activeConnectionId) {
+                connectionJob = launched
+            } else {
+                launched.cancel()
             }
         }
     }
@@ -337,10 +385,15 @@ class GatewayManager(
 
     fun disconnect(reason: String = "requested") {
         Logging.i("Gateway", "Disconnecting: $reason")
-        destroy()
+        me.lampu.lampcord.shared.utils.platformSynchronized(connectionLock) {
+            destroyLocked(advanceConnectionId = true)
+        }
     }
 
-    private fun destroy() {
+    private fun destroyLocked(advanceConnectionId: Boolean = true) {
+        if (advanceConnectionId) {
+            activeConnectionId++
+        }
         connectionJob?.cancel()
         connectionJob = null
         session = null
@@ -359,16 +412,38 @@ class GatewayManager(
 
     fun clearSubscriptions() {
         me.lampu.lampcord.shared.utils.platformSynchronized(subscriptionsLock) { subscriptions.reset() }
-        clearSession()
-        connectionToken = null
+        me.lampu.lampcord.shared.utils.platformSynchronized(connectionLock) {
+            clearSession()
+            connectionToken = null
+        }
     }
+
+    val isLive: Boolean
+        get() = session != null && authenticated
 
     fun replaySubscriptions() {
         sendSubscriptionFrames(connectionOpen(fresh = false))
     }
 
+    fun probeOrWake() {
+        if (session != null && authenticated) {
+            sendExpeditedHeartbeat()
+            replaySubscriptions()
+            return
+        }
+        val (token, epoch) = me.lampu.lampcord.shared.utils.platformSynchronized(connectionLock) {
+            connectionToken to activeSessionEpoch
+        }
+        if (!token.isNullOrBlank()) {
+            reconnectAttempt = 0
+            connect(token, epoch)
+        }
+    }
+
     fun close() {
-        destroy()
+        me.lampu.lampcord.shared.utils.platformSynchronized(connectionLock) {
+            destroyLocked(advanceConnectionId = true)
+        }
         clearSubscriptions()
         scope.cancel()
     }
@@ -427,7 +502,7 @@ class GatewayManager(
         sendTimes.addLast(getCurrentTimeMillis())
     }
 
-    private suspend fun handlePayload(payload: GatewayPayload, token: String) {
+    private suspend fun handlePayload(payload: GatewayPayload, token: String, sessionEpoch: Long, connId: Long) {
         when (payload.op) {
             OP_HELLO -> {
                 stopHelloTimeout()
@@ -463,8 +538,7 @@ class GatewayManager(
                 sendHeartbeat()
             }
             OP_RECONNECT -> {
-                disconnect("server requested reconnect (op 7)")
-                connect(token)
+                reconnectIfCurrent(connId, token, sessionEpoch, "server requested reconnect (op 7)")
             }
             OP_INVALID_SESSION -> {
                 val resumable = payload.d?.jsonPrimitive?.boolean ?: false
@@ -574,12 +648,16 @@ class GatewayManager(
         queueChannel.trySend(Unit)
     }
 
-    private fun startHelloTimeout(token: String) {
+    private fun reconnectIfCurrent(connId: Long, token: String, sessionEpoch: Long, reason: String) {
+        Logging.i("Gateway", "Reconnecting if current ($reason, conn=$connId, epoch=$sessionEpoch)")
+        connectInternal(token = token, sessionEpoch = sessionEpoch, expectedConnId = connId)
+    }
+
+    private fun startHelloTimeout(token: String, sessionEpoch: Long, connId: Long) {
         helloTimeoutJob?.cancel()
         helloTimeoutJob = scope.launch {
             delay(20.seconds)
-            disconnect("no HELLO within 20s")
-            connect(token)
+            reconnectIfCurrent(connId, token, sessionEpoch, "no HELLO within 20s")
         }
     }
 

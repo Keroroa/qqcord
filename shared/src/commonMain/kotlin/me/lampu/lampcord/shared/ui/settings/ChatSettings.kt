@@ -23,22 +23,67 @@ fun ChatSettings(
     onBack: () -> Unit,
     settingsStore: SettingsStore = koinInject()
 ) {
+    var showAiTranslation by remember { mutableStateOf(false) }
+    if (showAiTranslation) {
+        me.lampu.lampcord.shared.ui.qq.AiTranslationSettingsScreen(
+            onBack = { showAiTranslation = false }
+        )
+        return
+    }
     SettingsSubScreen(
         title = "Chat",
         onNavigateBack = onBack
     ) {
-        ChatSettingsContent(settingsStore = settingsStore)
+        ChatSettingsContent(
+            settingsStore = settingsStore,
+            onOpenAiTranslation = { showAiTranslation = true }
+        )
     }
 }
 
 @Composable
 fun ChatSettingsContent(
-    settingsStore: SettingsStore = koinInject()
+    settingsStore: SettingsStore = koinInject(),
+    onOpenAiTranslation: (() -> Unit)? = null
 ) {
     val userSettings = settingsStore.userSettings
     val platform = remember { getPlatformName() }
     val isDesktop = platform != "android" && platform != "ios"
+    var showInlineAiTranslation by remember { mutableStateOf(false) }
+    if (showInlineAiTranslation) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = { showInlineAiTranslation = false }) {
+                Text("← 返回聊天设置")
+            }
+            me.lampu.lampcord.shared.ui.qq.AiTranslationSettingsContent(settingsStore = settingsStore)
+        }
+        return
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
+        Material3SettingsGroup(
+            title = "AI 自动翻译",
+            items = listOf(
+                switchSettingsItem(
+                    title = "开启 AI 自动翻译为中文",
+                    description = if (settingsStore.aiTranslateApiKey.isBlank()) {
+                        "接入 OpenAI / DeepSeek / Gemini 等 API，自动翻译外语消息（请先点击下方配置 Key）。"
+                    } else {
+                        "当前模型：${settingsStore.aiTranslateModel}"
+                    },
+                    checked = settingsStore.aiTranslateEnabled,
+                    onCheckedChange = { settingsStore.aiTranslateEnabled = it }
+                ),
+                navigationSettingsItem(
+                    icon = { Icons.Rounded.Language() },
+                    title = "配置 AI API 接口与模型",
+                    description = settingsStore.aiTranslateApiBaseUrl,
+                    onClick = {
+                        if (onOpenAiTranslation != null) onOpenAiTranslation()
+                        else showInlineAiTranslation = true
+                    }
+                )
+            )
+        )
         Material3SettingsGroup(
             title = "Display",
             items = listOf(

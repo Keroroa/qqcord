@@ -75,6 +75,13 @@ object NotificationMessageCache {
     }
 
     @Synchronized
+    fun clearAll() {
+        messagesByChannel.clear()
+        metaByChannel.clear()
+        seenMessageIds.clear()
+    }
+
+    @Synchronized
     fun activeChannelIds(): Set<String> = messagesByChannel.keys.toSet()
 
     fun cacheAvatar(url: String, bitmap: Bitmap) {

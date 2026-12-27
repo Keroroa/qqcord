@@ -27,16 +27,17 @@ class AndroidPushTokenRegistrar(
             .addOnFailureListener { Logging.e("FCM", "Unable to get push token: ${it.message}") }
     }
 
-    override fun unregister() {
-        val authToken = Settings.shared.discordToken
-        if (authToken.isBlank()) return
+    override fun unregister(authToken: String?) {
+        val resolvedToken = authToken?.trim()?.takeIf { it.isNotEmpty() }
+            ?: Settings.shared.discordToken.trim()
+        if (resolvedToken.isBlank()) return
         val fcmToken = lastToken
         if (fcmToken != null) {
-            scope.launch { userApi.unregisterPushToken(fcmToken, authToken) }
+            scope.launch { userApi.unregisterPushToken(fcmToken, resolvedToken) }
             return
         }
         FirebaseMessaging.getInstance().token
-            .addOnSuccessListener { token -> scope.launch { userApi.unregisterPushToken(token, authToken) } }
+            .addOnSuccessListener { token -> scope.launch { userApi.unregisterPushToken(token, resolvedToken) } }
             .addOnFailureListener { Logging.e("FCM", "Unable to get push token for unregistration: ${it.message}") }
     }
 

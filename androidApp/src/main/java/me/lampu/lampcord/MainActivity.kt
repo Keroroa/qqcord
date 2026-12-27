@@ -76,10 +76,29 @@ open class MainActivity : ComponentActivity() {
         if (intent == null) return
         val channelId = intent.getStringExtra(NotificationHelper.EXTRA_CHANNEL_ID) ?: return
         val guildId = intent.getStringExtra(NotificationHelper.EXTRA_GUILD_ID)
+        val expectedAccountId = intent.getStringExtra(NotificationHelper.EXTRA_ACCOUNT_ID)
         intent.removeExtra(NotificationHelper.EXTRA_CHANNEL_ID)
         intent.removeExtra(NotificationHelper.EXTRA_GUILD_ID)
+        intent.removeExtra(NotificationHelper.EXTRA_ACCOUNT_ID)
 
-        val navigator = GlobalContext.get().get<ChannelNavigator>()
+        val koin = GlobalContext.get()
+        val activeAccountId = koin.get<me.lampu.lampcord.shared.state.UserStore>().currentUser.value?.id
+        if (expectedAccountId.isNullOrBlank()) {
+            NotificationHelper.dismissChannel(this, channelId)
+            return
+        }
+        // Cold start before READY: queue navigation until SessionManager commits the matching account
+        if (activeAccountId.isNullOrBlank()) {
+            koin.get<me.lampu.lampcord.shared.state.SessionManager>()
+                .queuePendingNotification(channelId, guildId, expectedAccountId)
+            return
+        }
+        if (expectedAccountId != activeAccountId) {
+            NotificationHelper.dismissChannel(this, channelId)
+            return
+        }
+
+        val navigator = koin.get<ChannelNavigator>()
         navigator.navigateToChannel(channelId, guildId)
     }
     private fun handleDeepLink(intent: Intent?) {

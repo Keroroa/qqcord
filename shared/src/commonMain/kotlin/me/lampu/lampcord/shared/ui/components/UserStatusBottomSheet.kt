@@ -36,6 +36,7 @@ fun UserStatusBottomSheet(
     onSwitchAccount: (SavedAccount) -> Unit,
     onSetCustomStatus: () -> Unit,
     onAddAccount: () -> Unit,
+    onOpenAccountSwitcher: (() -> Unit)? = null,
     userApi: UserApi = koinInject(),
     userStore: UserStore = koinInject(),
     tokenStore: TokenStore = koinInject(),
@@ -43,7 +44,10 @@ fun UserStatusBottomSheet(
     settingsStore: SettingsStore = koinInject()
 ) {
     val currentUser by userStore.currentUser.collectAsState()
-    val accounts = tokenStore.getAccounts()
+    val rawAccounts by tokenStore.accountsFlow.collectAsState()
+    val accounts = remember(rawAccounts, currentUser?.id) {
+        tokenStore.orderedAccounts(activeUserId = currentUser?.id)
+    }
     
     var showAccountSwitcher by remember { mutableStateOf(false) }
 
@@ -157,9 +161,16 @@ fun UserStatusBottomSheet(
                             }
                         ),
                         SheetAction(
-                            label = "Switch Account",
+                            label = if (settingsStore.qqUiEnabled) "切换账号 / 账号管理" else "Switch Account",
                             icon = { Icon(Icons.Rounded.SwitchAccount(), null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                            onClick = { showAccountSwitcher = true },
+                            onClick = {
+                                if (onOpenAccountSwitcher != null) {
+                                    onDismiss()
+                                    onOpenAccountSwitcher()
+                                } else {
+                                    showAccountSwitcher = true
+                                }
+                            },
                             trailingContent = if (accounts.size > 1) {
                                 {
                                     Text(

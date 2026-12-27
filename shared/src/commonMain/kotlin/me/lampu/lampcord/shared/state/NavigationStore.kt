@@ -53,12 +53,18 @@ class NavigationStore(
 ) {
     val backInterceptor = BackInterceptor()
 
-    private val _focusChatRequest = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val _focusChatRequest = MutableSharedFlow<Unit>(replay = 1, extraBufferCapacity = 1)
     val focusChatRequest = _focusChatRequest.asSharedFlow()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun consumeFocusChatRequest() {
+        _focusChatRequest.resetReplayCache()
+    }
 
     private val _chatInteraction = MutableStateFlow<ChatInteraction?>(null)
 
     private val lastChannelRefreshMillis = mutableMapOf<String, Long>()
+    private var lastHomeRestRefreshMillis: Long = 0L
 
     val chatInteraction: StateFlow<ChatInteraction?> = _chatInteraction.asStateFlow()
 
@@ -385,7 +391,12 @@ class NavigationStore(
     }
 
     fun selectGuild(guild: Guild, targetChannelId: String? = null, subscribeCallback: (String) -> Unit) {
-        if (selectedGuild?.id == guild.id && !isChannelsAndRolesVisible && !isFavoritesSelected) return
+        if (selectedGuild?.id == guild.id && !isChannelsAndRolesVisible && !isFavoritesSelected) {
+            if (targetChannelId != null) {
+                selectChannelById(targetChannelId, explicitlySelected = true)
+            }
+            return
+        }
 
         guildLoadingJob?.cancel()
 
@@ -406,7 +417,11 @@ class NavigationStore(
         }
 
         if (optimisticChannel != null) {
-            selectChannel(optimisticChannel, explicitlySelected = targetChannelId != null)
+            if (optimisticChannel.type in listOf(10, 11, 12)) {
+                selectThread(optimisticChannel, explicitlySelected = targetChannelId != null)
+            } else {
+                selectChannel(optimisticChannel, explicitlySelected = targetChannelId != null)
+            }
         } else {
             isFriendsSelected = false
             selectedChannel = null
@@ -450,17 +465,28 @@ class NavigationStore(
                 filtered.forEach { guildStore.handleChannelCreateOrUpdate(it.copy(guild_id = guild.id)) }
             }
 
-            val finalChannelToSelect = if (targetChannelId != null) {
-                guildStore.allGuildChannels.value.values.find { it.guild_id == guild.id && it.id == targetChannelId }
-                    ?: guildStore.allGuildChannels.value.values.find { it.guild_id == guild.id && it.type in listOf(0, 2, 5, 13, 15) }
+            if (targetChannelId != null) {
+                val exactTarget = guildStore.allGuildChannels.value.values
+                    .find { it.guild_id == guild.id && it.id == targetChannelId }
+                if (exactTarget != null) {
+                    if (exactTarget.type in listOf(10, 11, 12)) {
+                        if (exactTarget.id != selectedThread?.id) {
+                            selectThread(exactTarget, explicitlySelected = true)
+                        }
+                    } else if (exactTarget.id != selectedChannel?.id) {
+                        selectChannel(exactTarget, explicitlySelected = true)
+                    }
+                } else {
+                    // Target may be a thread/sub-channel not returned by /guilds/{id}/channels: resolve directly by ID
+                    selectChannelById(targetChannelId, explicitlySelected = true)
+                }
             } else {
                 val lastId = Settings.shared.getLastChannel(guild.id)
-                guildStore.allGuildChannels.value.values.find { it.guild_id == guild.id && it.id == lastId }
+                val finalChannelToSelect = guildStore.allGuildChannels.value.values.find { it.guild_id == guild.id && it.id == lastId }
                     ?: guildStore.allGuildChannels.value.values.find { it.guild_id == guild.id && it.type in listOf(0, 2, 5, 13, 15) }
-            }
-
-            if (finalChannelToSelect != null && finalChannelToSelect.id != selectedChannel?.id) {
-                selectChannel(finalChannelToSelect, explicitlySelected = targetChannelId != null)
+                if (finalChannelToSelect != null && finalChannelToSelect.id != selectedChannel?.id) {
+                    selectChannel(finalChannelToSelect, explicitlySelected = false)
+                }
             }
 
             memberJob.join()
@@ -485,7 +511,7 @@ class NavigationStore(
                 notifier?.dismissChannelNotifications(channel.id)
                 triggerFocusChat()
 
-                refreshChannelMessages(channel)
+                refreshChannelMessages(channel, force = true)
             }
             return
         }
@@ -499,7 +525,7 @@ class NavigationStore(
         // Refresh latest messages when reopening a channel with cached history so
         // missed gateway events don't leave the view stale until manual switching.
         if (hasMessages) {
-            refreshChannelMessages(channel)
+            refreshChannelMessages(channel, force = explicitlySelected)
         }
         if (channel.guild_id == null) {
             isFavoritesSelected = false
@@ -616,7 +642,10 @@ class NavigationStore(
                         msg.member?.let { m -> userStore.cacheMember(channel.guild_id ?: selectedGuild?.id ?: "", author.id, m) }
                     }
                 }
-                messageStore.addMessages(channel.id, channelMessages)
+                messageStore.replaceOrMergeLatestPage(channel.id, channelMessages)
+                if (selectedChannel?.id == channel.id) {
+                    readStateStore.onHistory(channel.id)
+                }
                 prefetchedAtMillis[channel.id] = Clock.System.now().toEpochMilliseconds()
             }
             scheduleContextualPrefetch(channel)
@@ -700,9 +729,10 @@ class NavigationStore(
         }
     }
 
-    private fun refreshChannelMessages(channel: Channel) {
+    private fun refreshChannelMessages(channel: Channel, force: Boolean = false) {
         val now = Clock.System.now().toEpochMilliseconds()
-        if (now - (lastChannelRefreshMillis[channel.id] ?: 0L) < 5_000L) return
+        val minInterval = if (force) 1_000L else 5_000L
+        if (now - (lastChannelRefreshMillis[channel.id] ?: 0L) < minInterval) return
         lastChannelRefreshMillis[channel.id] = now
         scope.launch {
             try {
@@ -715,7 +745,7 @@ class NavigationStore(
                         }
                     }
                 }
-                messageStore.mergeMessages(channel.id, latest)
+                messageStore.replaceOrMergeLatestPage(channel.id, latest)
                 if (selectedChannel?.id == channel.id) {
                     readStateStore.onHistory(channel.id)
                 }
@@ -725,6 +755,89 @@ class NavigationStore(
                 Logging.w("NavigationStore", "Channel refresh failed for ${channel.id}", e)
             }
         }
+    }
+
+    /**
+     * Safe Home pull-to-refresh:
+     * - Always probes/wakes Discord Gateway (zero REST cost).
+     * - Enforces a strict 15-second REST cooldown before refreshing private channels
+     *   and at most 3 top unread channels without cached previews.
+     */
+    suspend fun refreshHomeFeed(
+        unreadChannelCandidates: List<Channel>,
+        onAfterRestRefresh: () -> Unit = {}
+    ): Boolean {
+        gatewayManager?.probeOrWake()
+
+        val now = Clock.System.now().toEpochMilliseconds()
+        if (now - lastHomeRestRefreshMillis < 15_000L) {
+            return false
+        }
+        lastHomeRestRefreshMillis = now
+
+        try {
+            val dms = channelApi.getPrivateChannels()
+            if (dms.isNotEmpty()) {
+                guildStore.setPrivateChannels(dms)
+                dms.forEach { dm -> readStateStore.rememberChannel(dm, dm.guild_id) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logging.w("NavigationStore", "Home refresh private channels failed: ${e.message}")
+        }
+
+        val withoutCache = unreadChannelCandidates
+            .filter { !messageStore.hasMessages(it.id) }
+            .take(3)
+        val targets = if (withoutCache.isNotEmpty()) {
+            withoutCache
+        } else {
+            unreadChannelCandidates
+                .filter { now - (lastChannelRefreshMillis[it.id] ?: 0L) >= 15_000L }
+                .take(2)
+        }
+
+        if (targets.isNotEmpty()) {
+            val gate = Semaphore(2)
+            coroutineScope {
+                targets.map { ch ->
+                    async {
+                        gate.withPermit {
+                            lastChannelRefreshMillis[ch.id] = Clock.System.now().toEpochMilliseconds()
+                            try {
+                                val msgs = messageApi.getChannelMessages(ch.id)
+                                if (msgs.isNotEmpty()) {
+                                    msgs.forEach { msg ->
+                                        msg.author?.let { author ->
+                                            msg.member?.let { m ->
+                                                userStore.cacheMember(ch.guild_id ?: "", author.id, m)
+                                            }
+                                        }
+                                    }
+                                    messageStore.replaceOrMergeLatestPage(ch.id, msgs)
+                                    val newest = messageStore.cachedMessages(ch.id).firstOrNull()
+                                    if (newest != null) {
+                                        me.lampu.lampcord.shared.ui.qq.QQPreviewCache.record(
+                                            ch.id,
+                                            me.lampu.lampcord.shared.ui.qq.formatMessagePreview(
+                                                newest,
+                                                showSenderName = ch.guild_id != null
+                                            )
+                                        )
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) { }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        onAfterRestRefresh()
+        return true
     }
 
     fun loadMoreForumThreads() {
@@ -787,8 +900,10 @@ class NavigationStore(
         }
 
         messageStore.loadLoggedMessages(channel.id)
-        scope.launch {
+        threadLoadingJob?.cancel()
+        threadLoadingJob = scope.launch {
             val channelMessages = messageApi.getChannelMessages(channel.id)
+            if (selectedThread?.id != channel.id) return@launch
             channelMessages.forEach { msg ->
                 msg.author?.let { author ->
                     msg.member?.let { m -> userStore.cacheMember(channel.guild_id ?: selectedGuild?.id ?: "", author.id, m) }
@@ -799,7 +914,12 @@ class NavigationStore(
         }
     }
 
+    private var threadLoadingJob: Job? = null
+    private var channelResolveJob: Job? = null
+
     fun closeThread() {
+        threadLoadingJob?.cancel()
+        threadLoadingJob = null
         selectedThread = null
     }
 
@@ -812,7 +932,8 @@ class NavigationStore(
                 selectChannel(existing, explicitlySelected = explicitlySelected)
             }
         } else {
-            scope.launch {
+            channelResolveJob?.cancel()
+            channelResolveJob = scope.launch {
                 val fetched = channelApi.getChannel(channelId)
                 if (fetched != null) {
                     guildStore.handleChannelCreateOrUpdate(fetched)
@@ -826,7 +947,13 @@ class NavigationStore(
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun clear() {
+        _focusChatRequest.resetReplayCache()
+        threadLoadingJob?.cancel()
+        threadLoadingJob = null
+        channelResolveJob?.cancel()
+        channelResolveJob = null
         selectedGuild = null
         selectedChannel = null
         selectedThread = null
@@ -862,6 +989,8 @@ class NavigationStore(
         prefetchJob?.cancel()
         prefetchJob = null
         prefetchedAtMillis.clear()
+        lastChannelRefreshMillis.clear()
+        lastHomeRestRefreshMillis = 0L
         lastRequestedKey = null
     }
 }

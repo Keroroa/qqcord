@@ -11,10 +11,12 @@ import org.jetbrains.compose.resources.stringResource
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -32,6 +34,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.*
 import me.lampu.lampcord.shared.ui.icons.Icon
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -216,6 +219,10 @@ fun ChatInputBar(
     settingsStore: SettingsStore = koinInject(),
     profileStore: ProfileStore = koinInject(),
     themeStore: ThemeStore = koinInject(),
+    aiTranslationStore: AiTranslationStore = koinInject(),
+    pendingMentionInsert: Pair<String, String>? = null,
+    onMentionInserted: () -> Unit = {},
+    recentContextLines: List<String> = emptyList(),
     modifier: Modifier = Modifier,
     onHeightChanged: (Int) -> Unit = {}
 ) {
@@ -232,6 +239,10 @@ fun ChatInputBar(
     }
 
     val haptic = LocalHapticFeedback.current
+    val translateScope = rememberCoroutineScope()
+    var isTranslatingDraft by remember(channel.id) { mutableStateOf(false) }
+    var draftOriginalSnapshot by remember(channel.id) { mutableStateOf<Pair<String, Map<IntRange, String>>?>(null) }
+    var showOutgoingLangMenu by remember(channel.id) { mutableStateOf(false) }
 
     var mentionRanges by remember(channel.id) { mutableStateOf<Map<IntRange, String>>(emptyMap()) }
 
@@ -747,6 +758,7 @@ fun ChatInputBar(
 
     LaunchedEffect(messageStore.editingMessage) {
         messageStore.editingMessage?.let {
+            draftOriginalSnapshot = null
             lastHandledText = it.content
             lastHandledSelection = TextRange(it.content.length)
             textFieldState.setTextAndPlaceCursorAtEnd(it.content)
@@ -853,8 +865,73 @@ fun ChatInputBar(
         }
     }
 
+    LaunchedEffect(pendingMentionInsert) {
+        val req = pendingMentionInsert ?: return@LaunchedEffect
+        if (canSend) {
+            val (uid, displayName) = req
+            val current = textFieldState.text.toString()
+            val prefix = if (current.isNotEmpty() && !current.last().isWhitespace()) " " else ""
+            val insertText = "$prefix@$displayName "
+            val mentionStart = current.length + prefix.length
+            val mentionEnd = mentionStart + displayName.length + 1
+            val nextText = current + insertText
+            mentionRanges = mentionRanges + (mentionStart until mentionEnd to "<@$uid>")
+            lastHandledText = nextText
+            lastHandledSelection = TextRange(nextText.length)
+            textFieldState.setTextAndPlaceCursorAtEnd(nextText)
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+        onMentionInserted()
+    }
+
+    fun onTranslateDraftClick() {
+        if (!canSend || isTranslatingDraft) return
+        val rawText = textFieldState.text.toString()
+        if (rawText.isBlank()) return
+        val outgoingLang = settingsStore.aiTranslateOutgoingLang.ifBlank { "EN" }
+        val outgoingTone = settingsStore.aiTranslateOutgoingTone.ifBlank { "CASUAL" }
+        // Resolve mentions BEFORE trimming so mentionRanges character offsets stay 100% aligned
+        val resolvedPayload = resolveContent(rawText).trim()
+        val savedMentions = mentionRanges
+        val ctxLines = buildList {
+            messageStore.replyingTo?.content?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                add("Replying to: ${it.take(80)}")
+            }
+            addAll(recentContextLines.take(2))
+        }
+        haptic.performIfEnabled(HapticFeedbackType.TextHandleMove)
+        isTranslatingDraft = true
+        translateScope.launch {
+            val res = aiTranslationStore.translateDraftToTarget(
+                rawText = resolvedPayload,
+                targetLangCode = outgoingLang,
+                tone = outgoingTone,
+                recentContextLines = ctxLines
+            )
+            res.fold(
+                onSuccess = { translated ->
+                    // Guard against async race: do not overwrite if user already sent or edited the draft
+                    if (textFieldState.text.toString() == rawText) {
+                        draftOriginalSnapshot = rawText to savedMentions
+                        lastHandledText = translated
+                        lastHandledSelection = TextRange(translated.length)
+                        mentionRanges = emptyMap()
+                        textFieldState.setTextAndPlaceCursorAtEnd(translated)
+                        haptic.performIfEnabled(HapticFeedbackType.TextHandleMove)
+                    }
+                },
+                onFailure = { err ->
+                    showToast(err.message ?: "翻译失败")
+                }
+            )
+            isTranslatingDraft = false
+        }
+    }
+
     fun onSendClick() {
         haptic.performIfEnabled(HapticFeedbackType.LongPress)
+        draftOriginalSnapshot = null
         val currentText = textFieldState.text.toString()
         if (messageStore.editingMessage != null) {
             messageStore.editMessage(messageStore.editingMessage!!, resolveContent(currentText))
@@ -967,6 +1044,62 @@ fun ChatInputBar(
                     ) {
                         Column {
                         TypingIndicator()
+
+                        draftOriginalSnapshot?.let { (orig, origMentions) ->
+                            val langName = when (settingsStore.aiTranslateOutgoingLang.uppercase()) {
+                                "JA", "JP" -> "日文"
+                                "KO", "KR" -> "韩文"
+                                else -> "英文"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = if (isMobileView) 16.dp else 8.dp, vertical = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "已译为$langName · 原文：$orig",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "还原",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                mentionRanges = origMentions
+                                                lastHandledText = orig
+                                                lastHandledSelection = TextRange(orig.length)
+                                                textFieldState.setTextAndPlaceCursorAtEnd(orig)
+                                                draftOriginalSnapshot = null
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.Close(),
+                                        contentDescription = "关闭提示",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { draftOriginalSnapshot = null }
+                                    )
+                                }
+                            }
+                        }
 
                         if (messageStore.pendingFiles.isNotEmpty()) {
                             Row(
@@ -1110,16 +1243,35 @@ fun ChatInputBar(
                             val isDm = channel.type == 1 || channel.type == 3 || channel.guild_id == null
                             val isThread = channel.type == 10 || channel.type == 11 || channel.type == 12
 
-                            val placeholderText = when {
-                                !canSend -> "You do not have permission to send messages."
-                                isThread -> "Reply to thread..."
-                                isDm -> {
-                                    val recipientId = channel.recipients?.firstOrNull()?.id ?: channel.recipient_ids?.firstOrNull()
-                                    val recipient = recipientId?.let { userStore.getUser(it) } ?: channel.recipients?.firstOrNull()
-                                    val name = recipient?.let { it.global_name ?: it.username } ?: "Unknown"
-                                    "Message @$name"
+                            val placeholderText = if (settingsStore.qqUiEnabled) {
+                                when {
+                                    !canSend -> "暂无发送消息权限"
+                                    isThread -> "回复话题..."
+                                    isDm -> {
+                                        if (channel.type == 3) {
+                                            val groupTitle = channel.name?.takeIf { it.isNotBlank() } ?: "群聊"
+                                            "发消息到 $groupTitle..."
+                                        } else {
+                                            val recipientId = channel.recipients?.firstOrNull()?.id ?: channel.recipient_ids?.firstOrNull()
+                                            val recipient = recipientId?.let { userStore.getUser(it) } ?: channel.recipients?.firstOrNull()
+                                            val name = recipient?.let { it.global_name ?: it.username } ?: "好友"
+                                            "发消息给 $name..."
+                                        }
+                                    }
+                                    else -> "发消息..."
                                 }
-                                else -> "Message #${channel.name ?: "unnamed"}"
+                            } else {
+                                when {
+                                    !canSend -> "You do not have permission to send messages."
+                                    isThread -> "Reply to thread..."
+                                    isDm -> {
+                                        val recipientId = channel.recipients?.firstOrNull()?.id ?: channel.recipient_ids?.firstOrNull()
+                                        val recipient = recipientId?.let { userStore.getUser(it) } ?: channel.recipients?.firstOrNull()
+                                        val name = recipient?.let { it.global_name ?: it.username } ?: "Unknown"
+                                        "Message @$name"
+                                    }
+                                    else -> "Message #${channel.name ?: "unnamed"}"
+                                }
                             }
 
                             val hasComposerHeader = messageStore.replyingTo != null || messageStore.editingMessage != null
@@ -1474,6 +1626,87 @@ fun ChatInputBar(
                                             }
                                         }
 
+                                        val outgoingLangCode = settingsStore.aiTranslateOutgoingLang.uppercase().ifBlank { "EN" }
+                                        val showTranslateDraft = canSend &&
+                                            (settingsStore.aiTranslateEnabled || settingsStore.aiTranslateApiKey.isNotBlank()) &&
+                                            textFieldState.text.isNotBlank() &&
+                                            !textFieldState.text.trimStart().startsWith('/')
+                                        AnimatedVisibility(
+                                            visible = showTranslateDraft,
+                                            enter = composerEnterTransition(reduceMotion),
+                                            exit = composerExitTransition(reduceMotion)
+                                        ) {
+                                            Box {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                                    modifier = Modifier
+                                                        .height(28.dp)
+                                                        .clip(RoundedCornerShape(50))
+                                                        .combinedClickable(
+                                                            enabled = !isTranslatingDraft,
+                                                            onClick = ::onTranslateDraftClick,
+                                                            onLongClick = { showOutgoingLangMenu = true }
+                                                        )
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        if (isTranslatingDraft) {
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(14.dp),
+                                                                strokeWidth = 2.dp,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                        } else {
+                                                            Text(
+                                                                text = "译$outgoingLangCode",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showOutgoingLangMenu,
+                                                    onDismissRequest = { showOutgoingLangMenu = false }
+                                                ) {
+                                                    listOf("EN" to "翻译为英文 (EN)", "JA" to "翻译为日文 (JA)", "KO" to "翻译为韩文 (KO)").forEach { (code, label) ->
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Text(
+                                                                    text = if (outgoingLangCode == code) "✓ $label" else label,
+                                                                    fontSize = 13.sp
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                settingsStore.aiTranslateOutgoingLang = code
+                                                                showOutgoingLangMenu = false
+                                                            }
+                                                        )
+                                                    }
+                                                    HorizontalDivider()
+                                                    val curTone = settingsStore.aiTranslateOutgoingTone.uppercase().ifBlank { "CASUAL" }
+                                                    listOf("CASUAL" to "自然群聊语气", "POLITE" to "礼貌清晰语气").forEach { (toneCode, toneLabel) ->
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Text(
+                                                                    text = if (curTone == toneCode) "✓ $toneLabel" else toneLabel,
+                                                                    fontSize = 13.sp
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                settingsStore.aiTranslateOutgoingTone = toneCode
+                                                                showOutgoingLangMenu = false
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         AnimatedVisibility(
                                             visible = !settings.chatboxHideEmojiButton && canSend,
                                             enter = composerEnterTransition(reduceMotion),
@@ -1708,7 +1941,8 @@ private fun shiftMentionRanges(
 
 private fun shiftMentionRanges(ranges: Map<IntRange, String>, oldText: String, newText: String): Map<IntRange, String> {
     val editStart = oldText.commonPrefixWith(newText).length
-    val commonSuffixLen = oldText.commonSuffixWith(newText).length
+    val maxSuffix = (minOf(oldText.length, newText.length) - editStart).coerceAtLeast(0)
+    val commonSuffixLen = oldText.commonSuffixWith(newText).length.coerceAtMost(maxSuffix)
     val editOldEnd = oldText.length - commonSuffixLen
     val delta = newText.length - oldText.length
     return shiftMentionRanges(ranges, editStart, editOldEnd, delta)

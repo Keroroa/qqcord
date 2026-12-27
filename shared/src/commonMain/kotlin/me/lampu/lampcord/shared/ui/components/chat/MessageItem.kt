@@ -145,7 +145,8 @@ fun MessageItem(
     messageApi: MessageApi = koinInject(),
     channelApi: ChannelApi = koinInject(),
     guildApi: GuildApi = koinInject(),
-    readStateStore: ReadStateStore = koinInject()
+    readStateStore: ReadStateStore = koinInject(),
+    aiTranslationStore: me.lampu.lampcord.shared.state.AiTranslationStore = koinInject()
 ) {
     if (message.type != null && message.type != 0 && message.type != 19 && message.type != 20) {
         SystemMessage(message)
@@ -212,8 +213,25 @@ fun MessageItem(
     val canManageMessages = if (guild == null || currentMember == null) false
         else PermissionHelper.hasPermission(currentMember, guild, channel, Permission.MANAGE_MESSAGES, currentUser?.id)
 
+    val translationState by remember(message.id, message.content) {
+        aiTranslationStore.stateFor(message.id, message.content)
+    }
+    LaunchedEffect(
+        message.id,
+        message.content,
+        settingsStore.aiTranslateEnabled,
+        settingsStore.aiTranslateEngine,
+        settingsStore.aiTranslateAuto,
+        settingsStore.aiTranslateApiKey,
+        settingsStore.aiTranslateIncludeSelf,
+        settingsStore.aiTranslateModel,
+        settingsStore.aiTranslateTargetLang
+    ) {
+        aiTranslationStore.requestAutoTranslation(message, isMe)
+    }
+
     val errorColor = MaterialTheme.colorScheme.error
-    val contextMenuItems = remember(message, currentUser, userSettings, priorMessage, currentMember, canAddReaction, cAuthor, errorColor) {
+    val contextMenuItems = remember(message, currentUser, userSettings, priorMessage, currentMember, canAddReaction, cAuthor, errorColor, translationState) {
         if (message.isPending) {
             return@remember listOf(
                 ContextMenuItem("Delete", { Icons.Default.Delete() }, onClick = { messageStore.deletePendingMessage(message) }, group = "Destructive")
@@ -236,6 +254,19 @@ fun MessageItem(
         }
 
         items.add(ContextMenuItem("Reply", { Icons.Rounded.Reply() }, onClick = { messageStore.replyingTo = message }, group = "Primary"))
+        if (message.content.isNotBlank()) {
+            val curTrans = translationState
+            if (curTrans is me.lampu.lampcord.shared.state.AiTranslationState.Translated) {
+                if (!curTrans.hidden) {
+                    items.add(ContextMenuItem("显示原文", { Icons.Rounded.VisibilityOff() }, onClick = { aiTranslationStore.toggleHidden(message.id) }, group = "Primary"))
+                } else {
+                    items.add(ContextMenuItem("显示译文", { Icons.Rounded.Language() }, onClick = { aiTranslationStore.toggleHidden(message.id) }, group = "Primary"))
+                }
+                items.add(ContextMenuItem("重新翻译", { Icons.Rounded.Refresh() }, onClick = { aiTranslationStore.translateManually(message, force = true) }, group = "Primary"))
+            } else {
+                items.add(ContextMenuItem("翻译为中文", { Icons.Rounded.Language() }, onClick = { aiTranslationStore.translateManually(message, force = false) }, group = "Primary"))
+            }
+        }
         items.add(ContextMenuItem("Forward", { Icons.Filled.Forward() }, onClick = { navigationStore.forwardingMessage = message }, group = "Primary"))
 
         cAuthor?.let { a ->
@@ -714,15 +745,117 @@ fun MessageItem(
                                         textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough
                                     )
                                 }
-                                DiscordMarkdownText(
-                                    content = message.content,
-                                    style = if (useBubbles) MaterialTheme.typography.bodyMedium
-                                    else MaterialTheme.typography.bodyLarge.copy(
-                                        fontSize = 16.sp * settingsStore.chatboxFontSize,
-                                        lineHeight = 20.sp * settingsStore.chatboxFontSize
-                                    ),
-                                    color = if (message.isDeleted) MaterialTheme.colorScheme.error else if (useBubbles) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onBackground
-                                )
+                                val trans = translationState
+                                val replaceWithTranslation = trans is me.lampu.lampcord.shared.state.AiTranslationState.Translated &&
+                                    !trans.hidden &&
+                                    !settingsStore.aiTranslateShowOriginal
+                                if (!replaceWithTranslation) {
+                                    DiscordMarkdownText(
+                                        content = message.content,
+                                        style = if (useBubbles) MaterialTheme.typography.bodyMedium
+                                        else MaterialTheme.typography.bodyLarge.copy(
+                                            fontSize = 16.sp * settingsStore.chatboxFontSize,
+                                            lineHeight = 20.sp * settingsStore.chatboxFontSize
+                                        ),
+                                        color = if (message.isDeleted) MaterialTheme.colorScheme.error else if (useBubbles) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                                when (trans) {
+                                    is me.lampu.lampcord.shared.state.AiTranslationState.Loading -> {
+                                        Text(
+                                            text = "AI 翻译中...",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                    }
+                                    is me.lampu.lampcord.shared.state.AiTranslationState.Translated -> {
+                                        if (!trans.hidden) {
+                                            if (replaceWithTranslation) {
+                                                DiscordMarkdownText(
+                                                    content = trans.text,
+                                                    style = if (useBubbles) MaterialTheme.typography.bodyMedium
+                                                    else MaterialTheme.typography.bodyLarge.copy(
+                                                        fontSize = 16.sp * settingsStore.chatboxFontSize,
+                                                        lineHeight = 20.sp * settingsStore.chatboxFontSize
+                                                    ),
+                                                    color = if (message.isDeleted) MaterialTheme.colorScheme.error else if (useBubbles) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onBackground
+                                                )
+                                                Text(
+                                                    text = "显示原文",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier
+                                                        .padding(top = 3.dp)
+                                                        .clickableCursor {
+                                                            aiTranslationStore.toggleHidden(message.id)
+                                                        }
+                                                )
+                                            } else {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.padding(top = 6.dp)
+                                                ) {
+                                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                                        DiscordMarkdownText(
+                                                            content = trans.text,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Row(
+                                                            modifier = Modifier.padding(top = 2.dp),
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "隐藏译文",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.clickableCursor {
+                                                                    aiTranslationStore.toggleHidden(message.id)
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            Text(
+                                                text = "显示译文",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .padding(top = 3.dp)
+                                                    .clickableCursor {
+                                                        aiTranslationStore.toggleHidden(message.id)
+                                                    }
+                                            )
+                                        }
+                                    }
+                                    is me.lampu.lampcord.shared.state.AiTranslationState.Error -> {
+                                        if (!trans.silent) {
+                                            Row(
+                                                modifier = Modifier.padding(top = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = trans.message,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                                Text(
+                                                    text = "重试",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.clickableCursor {
+                                                        aiTranslationStore.translateManually(message, force = true)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    me.lampu.lampcord.shared.state.AiTranslationState.Idle -> Unit
+                                }
                             }
                         }
                     }

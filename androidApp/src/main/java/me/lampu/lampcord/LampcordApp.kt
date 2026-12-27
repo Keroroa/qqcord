@@ -18,6 +18,16 @@ class LampcordApp : Application() {
         Logging.debugEnabled = Settings.shared.verboseLogging
         me.lampu.lampcord.shared.state.RustCoreMode.enabled = BuildConfig.RUST_CORE
 
+        me.lampu.lampcord.shared.clash.ClashServiceHooks.onStartService = { nodeLabel ->
+            ClashProxyService.start(this, nodeLabel)
+        }
+        me.lampu.lampcord.shared.clash.ClashServiceHooks.onUpdateNode = { nodeLabel ->
+            ClashProxyService.updateNode(this, nodeLabel)
+        }
+        me.lampu.lampcord.shared.clash.ClashServiceHooks.onStopService = {
+            ClashProxyService.stop(this)
+        }
+
         startKoin {
             androidContext(this@LampcordApp)
             modules(appModule, androidNotificationModule)

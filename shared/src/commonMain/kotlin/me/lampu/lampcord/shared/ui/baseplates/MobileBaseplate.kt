@@ -407,6 +407,7 @@ private fun MobileBaseplateContentRoot(
 
     LaunchedEffect(Unit) {
         navigationStore.focusChatRequest.collect {
+            navigationStore.consumeFocusChatRequest()
             panelState.close()
             if (navigationState.topLevelRoute != Screen.Chat) navigator.navigate(Screen.Chat)
         }
@@ -1536,7 +1537,7 @@ private fun MobileBaseplateContentRoot(
         UserStatusBottomSheet(
             onDismiss = { showUserStatusSheet = false },
             onSwitchAccount = { account ->
-                sessionManager.switchAccount(account.token)
+                sessionManager.switchToAccount(account.user.id)
             },
             onSetCustomStatus = { showCustomStatusDialog = true },
             onAddAccount = { showAddAccountDialog = true }
@@ -1565,7 +1566,11 @@ private fun MobileBaseplateContentRoot(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.surface
             ) {
-                me.lampu.lampcord.shared.ui.LoginScreen(onBack = { showAddAccountDialog = false }, onLoginSuccess = { showAddAccountDialog = false })
+                me.lampu.lampcord.shared.ui.LoginScreen(
+                    onBack = { showAddAccountDialog = false },
+                    isAddAccountMode = true,
+                    onLoginSuccess = { showAddAccountDialog = false }
+                )
             }
         }
     }

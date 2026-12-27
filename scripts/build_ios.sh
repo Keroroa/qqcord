@@ -35,7 +35,7 @@ if ! command -v xcodebuild > /dev/null 2>&1; then
   exit 0
 fi
 
-version="$(sed -n 's/^appVersion=//p' gradle.properties)"
+version="$(sed -n 's/^appVersion=//p' gradle.properties | tr -d '\r' | head -n 1)"
 if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-a([0-9]+))?(-nightly\.([0-9]+))?$ ]]; then
   echo "appVersion is not a version I can put in a bundle: $version" >&2
   exit 1
@@ -85,9 +85,11 @@ case "$mode" in
     mkdir -p "$staging/Payload"
     cp -R "$app" "$staging/Payload/Lampcord.app"
     ipa="$DIST_DIR/Lampcord.ipa"
+    qqcord_ipa="$DIST_DIR/QQCord-v${MARKETING_VERSION}-ios-unsigned.ipa"
     (cd "$staging" && zip -qr "$OLDPWD/$ipa" Payload)
     unzip -tq "$ipa"
-    echo "Wrote $ipa"
+    cp "$ipa" "$qqcord_ipa"
+    echo "Wrote $ipa and $qqcord_ipa"
     ;;
 
   sim)

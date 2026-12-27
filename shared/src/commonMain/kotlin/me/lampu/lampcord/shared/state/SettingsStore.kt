@@ -170,6 +170,283 @@ class SettingsStore(
             me.lampu.lampcord.shared.settings.Settings.shared.panelType = value
         }
 
+    private var _qqUiEnabled by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.qqUiEnabled)
+    var qqUiEnabled: Boolean
+        get() = _qqUiEnabled
+        set(value) {
+            _qqUiEnabled = value
+            me.lampu.lampcord.shared.settings.Settings.shared.qqUiEnabled = value
+        }
+
+    private var activeAccountId: String? = null
+
+    private var _qqPinnedConversationsJson by mutableStateOf("[]")
+    var qqPinnedConversationsJson: String
+        get() = _qqPinnedConversationsJson
+        set(value) {
+            _qqPinnedConversationsJson = value
+            val acc = activeAccountId
+            if (!acc.isNullOrBlank()) {
+                me.lampu.lampcord.shared.settings.Settings.shared.putRawString("qq_pinned_v2_$acc", value)
+            }
+        }
+
+    private var _qqFriendGroupsJson by mutableStateOf("[]")
+    var qqFriendGroupsJson: String
+        get() = _qqFriendGroupsJson
+        set(value) {
+            _qqFriendGroupsJson = value
+            val acc = activeAccountId
+            if (!acc.isNullOrBlank()) {
+                me.lampu.lampcord.shared.settings.Settings.shared.putRawString("qq_friend_groups_v2_$acc", value)
+            }
+        }
+
+    fun setActiveAccount(accountId: String?) {
+        val clean = accountId?.trim()?.takeIf { it.isNotEmpty() }
+        if (activeAccountId == clean && clean != null) return
+        activeAccountId = clean
+        if (clean == null) {
+            _qqPinnedConversationsJson = "[]"
+            _qqFriendGroupsJson = "[]"
+            return
+        }
+        val settings = me.lampu.lampcord.shared.settings.Settings.shared
+        // One-time v1 -> v2 migration for existing single-account users upgrading from v1.4.x
+        val migratedOwner = settings.getRawString("qq_v1_prefs_migrated_owner", "")
+        val canMigrateV1 = migratedOwner.isBlank() || migratedOwner == clean
+
+        var pinned = settings.getRawString("qq_pinned_v2_$clean", "")
+        if (pinned.isBlank() && canMigrateV1) {
+            val legacyPinned = settings.qqPinnedConversationsJson
+            if (legacyPinned.isNotBlank() && legacyPinned != "[]") {
+                pinned = legacyPinned
+                settings.putRawString("qq_pinned_v2_$clean", pinned)
+            }
+        }
+        var groups = settings.getRawString("qq_friend_groups_v2_$clean", "")
+        if (groups.isBlank() && canMigrateV1) {
+            val legacyGroups = settings.qqFriendGroupsJson
+            if (legacyGroups.isNotBlank() && legacyGroups != "[]") {
+                groups = legacyGroups
+                settings.putRawString("qq_friend_groups_v2_$clean", groups)
+            }
+        }
+        if (migratedOwner.isBlank()) {
+            settings.putRawString("qq_v1_prefs_migrated_owner", clean)
+        }
+        _qqPinnedConversationsJson = pinned.ifBlank { "[]" }
+        _qqFriendGroupsJson = groups.ifBlank { "[]" }
+    }
+
+    private var _aiTranslateEnabled by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateEnabled)
+    var aiTranslateEnabled: Boolean
+        get() = _aiTranslateEnabled
+        set(value) {
+            _aiTranslateEnabled = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateEnabled = value
+        }
+
+    private var _aiTranslateEngine by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateEngine)
+    var aiTranslateEngine: String
+        get() = _aiTranslateEngine
+        set(value) {
+            _aiTranslateEngine = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateEngine = value
+        }
+
+    private var _aiTranslateAuto by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateAuto)
+    var aiTranslateAuto: Boolean
+        get() = _aiTranslateAuto
+        set(value) {
+            _aiTranslateAuto = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateAuto = value
+        }
+
+    private var _aiTranslateApiBaseUrl by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateApiBaseUrl)
+    var aiTranslateApiBaseUrl: String
+        get() = _aiTranslateApiBaseUrl
+        set(value) {
+            _aiTranslateApiBaseUrl = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateApiBaseUrl = value
+        }
+
+    private var _aiTranslateApiKey by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateApiKey)
+    var aiTranslateApiKey: String
+        get() = _aiTranslateApiKey
+        set(value) {
+            _aiTranslateApiKey = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateApiKey = value
+        }
+
+    private var _aiTranslateModel by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateModel)
+    var aiTranslateModel: String
+        get() = _aiTranslateModel
+        set(value) {
+            _aiTranslateModel = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateModel = value
+        }
+
+    private var _aiTranslateTargetLang by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateTargetLang)
+    var aiTranslateTargetLang: String
+        get() = _aiTranslateTargetLang
+        set(value) {
+            _aiTranslateTargetLang = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateTargetLang = value
+        }
+
+    private var _aiTranslateIncludeSelf by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateIncludeSelf)
+    var aiTranslateIncludeSelf: Boolean
+        get() = _aiTranslateIncludeSelf
+        set(value) {
+            _aiTranslateIncludeSelf = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateIncludeSelf = value
+        }
+
+    private var _aiTranslateShowOriginal by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateShowOriginal)
+    var aiTranslateShowOriginal: Boolean
+        get() = _aiTranslateShowOriginal
+        set(value) {
+            _aiTranslateShowOriginal = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateShowOriginal = value
+        }
+
+    private var _aiTranslateChannelOverridesJson by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateChannelOverridesJson)
+    var aiTranslateChannelOverridesJson: String
+        get() = _aiTranslateChannelOverridesJson
+        set(value) {
+            _aiTranslateChannelOverridesJson = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateChannelOverridesJson = value
+        }
+
+    private var _aiTranslateOutgoingLang by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateOutgoingLang)
+    var aiTranslateOutgoingLang: String
+        get() = _aiTranslateOutgoingLang
+        set(value) {
+            _aiTranslateOutgoingLang = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateOutgoingLang = value
+        }
+
+    private var _aiTranslateOutgoingTone by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateOutgoingTone)
+    var aiTranslateOutgoingTone: String
+        get() = _aiTranslateOutgoingTone
+        set(value) {
+            _aiTranslateOutgoingTone = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateOutgoingTone = value
+        }
+
+    private var _aiTranslateStyleMode by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateStyleMode)
+    var aiTranslateStyleMode: String
+        get() = _aiTranslateStyleMode
+        set(value) {
+            _aiTranslateStyleMode = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateStyleMode = value
+        }
+
+    private var _aiTranslateChannelStylesJson by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateChannelStylesJson)
+    var aiTranslateChannelStylesJson: String
+        get() = _aiTranslateChannelStylesJson
+        set(value) {
+            _aiTranslateChannelStylesJson = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateChannelStylesJson = value
+        }
+
+    private var _aiTranslateCustomPrompt by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateCustomPrompt)
+    var aiTranslateCustomPrompt: String
+        get() = _aiTranslateCustomPrompt
+        set(value) {
+            _aiTranslateCustomPrompt = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateCustomPrompt = value
+        }
+
+    private var _aiTranslateGlossary by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateGlossary)
+    var aiTranslateGlossary: String
+        get() = _aiTranslateGlossary
+        set(value) {
+            _aiTranslateGlossary = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateGlossary = value
+        }
+
+    private var _aiTranslateContextEnabled by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateContextEnabled)
+    var aiTranslateContextEnabled: Boolean
+        get() = _aiTranslateContextEnabled
+        set(value) {
+            _aiTranslateContextEnabled = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateContextEnabled = value
+        }
+
+    private var _aiTranslateDisableThinking by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateDisableThinking)
+    var aiTranslateDisableThinking: Boolean
+        get() = _aiTranslateDisableThinking
+        set(value) {
+            _aiTranslateDisableThinking = value
+            me.lampu.lampcord.shared.settings.Settings.shared.aiTranslateDisableThinking = value
+        }
+
+    private var _clashEnabled by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.clashEnabled)
+    var clashEnabled: Boolean
+        get() = _clashEnabled
+        set(value) {
+            _clashEnabled = value
+            me.lampu.lampcord.shared.settings.Settings.shared.clashEnabled = value
+        }
+
+    private var _clashSubscriptionUrl by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.clashSubscriptionUrl)
+    var clashSubscriptionUrl: String
+        get() = _clashSubscriptionUrl
+        set(value) {
+            _clashSubscriptionUrl = value
+            me.lampu.lampcord.shared.settings.Settings.shared.clashSubscriptionUrl = value
+        }
+
+    private var _clashSelectedNode by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.clashSelectedNode)
+    var clashSelectedNode: String
+        get() = _clashSelectedNode
+        set(value) {
+            _clashSelectedNode = value
+            me.lampu.lampcord.shared.settings.Settings.shared.clashSelectedNode = value
+        }
+
+    private var _clashSubscriptionInfo by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.clashSubscriptionInfo)
+    var clashSubscriptionInfo: String
+        get() = _clashSubscriptionInfo
+        set(value) {
+            _clashSubscriptionInfo = value
+            me.lampu.lampcord.shared.settings.Settings.shared.clashSubscriptionInfo = value
+        }
+
+    private var _clashLastUpdatedAt by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.clashLastUpdatedAt)
+    var clashLastUpdatedAt: Long
+        get() = _clashLastUpdatedAt
+        set(value) {
+            _clashLastUpdatedAt = value
+            me.lampu.lampcord.shared.settings.Settings.shared.clashLastUpdatedAt = value
+        }
+
+    private var _clashMixedPort by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.clashMixedPort)
+    var clashMixedPort: Int
+        get() = _clashMixedPort
+        set(value) {
+            _clashMixedPort = value
+            me.lampu.lampcord.shared.settings.Settings.shared.clashMixedPort = value
+        }
+
+    private var _clashControllerPort by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.clashControllerPort)
+    var clashControllerPort: Int
+        get() = _clashControllerPort
+        set(value) {
+            _clashControllerPort = value
+            me.lampu.lampcord.shared.settings.Settings.shared.clashControllerPort = value
+        }
+
+    private var _clashSkipCertVerify by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.clashSkipCertVerify)
+    var clashSkipCertVerify: Boolean
+        get() = _clashSkipCertVerify
+        set(value) {
+            _clashSkipCertVerify = value
+            me.lampu.lampcord.shared.settings.Settings.shared.clashSkipCertVerify = value
+        }
+
     private var _slimNavBar by mutableStateOf(me.lampu.lampcord.shared.settings.Settings.shared.slimNavBar)
     var slimNavBar: Boolean
         get() = _slimNavBar
@@ -781,6 +1058,24 @@ class SettingsStore(
 
     fun handlePartialUpdate(partial: UserSettings.Partial) {
         userSettings = userSettings?.merge(partial)
+    }
+
+    /**
+     * Clears per-account Discord userSettings & cancels pending remote PATCH jobs
+     * while preserving device-global preferences (Clash, AI API key, theme, language).
+     */
+    fun clearAccountState() {
+        pendingUpdateJob?.cancel()
+        pendingUpdateJob = null
+        spacingUpdateJob?.cancel()
+        spacingUpdateJob = null
+        hasPendingChanges = false
+        settingsUpdateGuard.begin()
+        userSettings = null
+        activeAccountId = null
+        _qqPinnedConversationsJson = "[]"
+        _qqFriendGroupsJson = "[]"
+        me.lampu.lampcord.shared.settings.Settings.shared.activeAccountScopeId = null
     }
 
 

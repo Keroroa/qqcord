@@ -41,8 +41,17 @@ fun MainAdaptiveScaffold(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val widthBreakpoint = calculateWidthBreakpoint(maxWidth)
 
+        val settingsStore: SettingsStore = koinInject()
         if (usesDesktopBaseplate(maxWidth)) {
             DesktopBaseplate(navigationStore, profileStore, voiceStore, widthBreakpoint)
+        } else if (settingsStore.qqUiEnabled) {
+            me.lampu.lampcord.shared.ui.qq.QQMobileBaseplate(
+                navigationStore = navigationStore,
+                profileStore = profileStore,
+                userStore = userStore,
+                voiceStore = voiceStore,
+                onExitApp = onExitApp
+            )
         } else {
             MobileBaseplate(
                 navigationStore = navigationStore,
@@ -55,14 +64,17 @@ fun MainAdaptiveScaffold(
 
         val channelApi: me.lampu.lampcord.shared.api.ChannelApi = koinInject()
         val selectedGuildId = navigationStore.selectedGuild?.id
-        LaunchedEffect(selectedGuildId) {
+        LaunchedEffect(selectedGuildId, settingsStore.qqUiEnabled) {
+            // In QQ UI mode, never hijack the user's screen with automatic Discord Onboarding popups;
+            // users can still open 频道与身份组 manually from the server menu whenever needed.
+            if (settingsStore.qqUiEnabled) return@LaunchedEffect
             val guild = navigationStore.selectedGuild ?: return@LaunchedEffect
             if (navigationStore.isOnboardingDismissed(guild.id)) return@LaunchedEffect
             val onboarding = runCatching { channelApi.getGuildOnboarding(guild.id) }.getOrNull() ?: return@LaunchedEffect
             val hasInOnboarding = onboarding.prompts.any { it.in_onboarding }
             if (hasInOnboarding) {
                 val completed = runCatching { channelApi.hasCompletedOnboarding(guild.id) }.getOrNull()
-                if (completed == false) {
+                if (completed == false && navigationStore.selectedGuild?.id == guild.id) {
                     navigationStore.isChannelsAndRolesVisible = true
                 }
             }

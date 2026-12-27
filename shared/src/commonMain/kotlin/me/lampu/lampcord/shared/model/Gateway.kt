@@ -16,6 +16,9 @@ data class GatewayPayload(
 
     @Transient
     var authToken: String? = null
+
+    @Transient
+    var sessionEpoch: Long = 0L
 }
 
 @Serializable

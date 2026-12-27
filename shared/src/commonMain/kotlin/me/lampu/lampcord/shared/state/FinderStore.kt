@@ -74,6 +74,11 @@ class FinderStore(
 
     private val _recentChannelIds = MutableStateFlow<List<String>>(emptyList())
 
+    fun clear() {
+        _searchQuery.value = ""
+        _recentChannelIds.value = emptyList()
+    }
+
     @OptIn(FlowPreview::class)
     val results: StateFlow<List<FinderResult>> = combine(
         _searchQuery.debounce(200.milliseconds),

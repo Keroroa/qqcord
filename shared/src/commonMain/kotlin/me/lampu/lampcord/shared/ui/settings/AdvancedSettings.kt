@@ -34,16 +34,37 @@ fun AdvancedSettings(
     onBack: () -> Unit,
     settingsStore: SettingsStore = koinInject()
 ) {
+    var showClashScreen by remember { mutableStateOf(false) }
+    if (showClashScreen) {
+        me.lampu.lampcord.shared.ui.qq.ClashAcceleratorScreen(
+            onBack = { showClashScreen = false }
+        )
+        return
+    }
     SettingsSubScreen(
         title = stringResource(Res.string.lampcord_settings_advanced),
         onNavigateBack = onBack
     ) {
-        AdvancedSettingsContent(settingsStore = settingsStore)
+        AdvancedSettingsContent(
+            settingsStore = settingsStore,
+            onOpenClashAccelerator = { showClashScreen = true }
+        )
     }
 }
 
 @Composable
-fun AdvancedSettingsContent(settingsStore: SettingsStore = koinInject()) {
+fun AdvancedSettingsContent(
+    settingsStore: SettingsStore = koinInject(),
+    onOpenClashAccelerator: (() -> Unit)? = null
+) {
+    val clashStore: me.lampu.lampcord.shared.clash.ClashProxyStore = koinInject()
+    var showInlineClash by remember { mutableStateOf(false) }
+    if (showInlineClash) {
+        me.lampu.lampcord.shared.ui.qq.ClashAcceleratorScreen(
+            onBack = { showInlineClash = false }
+        )
+        return
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         val devMode = settingsStore.userSettings?.developer_mode ?: false
         val context = LocalPlatformContext.current
@@ -65,6 +86,31 @@ fun AdvancedSettingsContent(settingsStore: SettingsStore = koinInject()) {
                     checked = settingsStore.showHiddenChannels,
                     onCheckedChange = {
                         settingsStore.showHiddenChannels = it
+                    }
+                )
+            )
+        )
+
+        Material3SettingsGroup(
+            title = "内置 Clash 节点加速",
+            items = listOf(
+                switchSettingsItem(
+                    title = "开启内置节点加速",
+                    description = if (clashStore.selectedNode.isNotBlank()) {
+                        "当前节点：${clashStore.selectedNode}"
+                    } else {
+                        "导入 Clash 订阅链接后可直接加速 Discord 连接，无需系统 VPN"
+                    },
+                    checked = clashStore.isEnabled,
+                    onCheckedChange = { clashStore.setAcceleratorEnabled(it) }
+                ),
+                navigationSettingsItem(
+                    icon = { me.lampu.lampcord.shared.ui.icons.Icons.Rounded.Public() },
+                    title = "导入订阅与切换节点",
+                    description = if (clashStore.nodes.isNotEmpty()) "已导入 ${clashStore.nodes.size} 个节点" else "点击填写订阅链接",
+                    onClick = {
+                        if (onOpenClashAccelerator != null) onOpenClashAccelerator()
+                        else showInlineClash = true
                     }
                 )
             )

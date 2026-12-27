@@ -11,6 +11,7 @@ plugins {
 // The old lampcord-ffi crate is gone. The Requiem core bridge is not wired up yet,
 // so mobile stays on the Kotlin gateway until the new FFI lands.
 val rustCoreEnabled = false
+val skipVoiceNative = (providers.gradleProperty("skipVoiceNative").orNull ?: "false").toBoolean()
 
 android {
     namespace = "me.lampu.lampcord"
@@ -53,11 +54,13 @@ android {
 
         buildConfigField("boolean", "RUST_CORE", rustCoreEnabled.toString())
 
-        ndk { abiFilters += (providers.gradleProperty("voiceAbis").orNull ?: "armeabi-v7a,arm64-v8a,x86,x86_64").split(",") }
-        externalNativeBuild {
-            cmake {
-                arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF")
-                targets += "lampcord_voice"
+        if (!skipVoiceNative) {
+            ndk { abiFilters += (providers.gradleProperty("voiceAbis").orNull ?: "armeabi-v7a,arm64-v8a,x86,x86_64").split(",") }
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF")
+                    targets += "lampcord_voice"
+                }
             }
         }
     }
@@ -101,10 +104,12 @@ android {
             )
         }
     }
-    externalNativeBuild {
-        cmake { path = rootProject.file("native/voice/CMakeLists.txt"); version = "3.22.1" }
+    if (!skipVoiceNative) {
+        externalNativeBuild {
+            cmake { path = rootProject.file("native/voice/CMakeLists.txt"); version = "3.22.1" }
+        }
+        ndkVersion = "27.2.12479018"
     }
-    ndkVersion = "27.2.12479018"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -116,6 +121,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             // Fonts are loaded from Android assets (assets/font/...). The same files are also
             // packaged as root java resources (font/...), duplicating ~1.5MB compressed.

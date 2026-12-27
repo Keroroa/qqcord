@@ -155,6 +155,40 @@ class Settings(private val settings: KmpSettings) {
     var guildIconShape by preference("guild_icon_shape", "circle") // "rounded" | "circle"
     var showChannelsAndRolesLink by preferenceBoolean("show_channels_and_roles_link", true)
     var mobileTopBar by preferenceBoolean("mobile_top_bar", false)
+    var qqUiEnabled by preferenceBoolean(
+        "qq_ui_enabled",
+        me.lampu.lampcord.shared.utils.getPlatformName() == "android"
+    )
+    var qqPinnedConversationsJson by preference("qq_pinned_conversations_v1", "[]")
+    var qqFriendGroupsJson by preference("qq_friend_groups_v1", "[]")
+
+    var aiTranslateEnabled by preferenceBoolean("ai_translate_enabled", false)
+    var aiTranslateEngine by preference("ai_translate_engine", "FREE_GOOGLE") // "FREE_GOOGLE" | "AI_API"
+    var aiTranslateAuto by preferenceBoolean("ai_translate_auto", true)
+    var aiTranslateApiBaseUrl by preference("ai_translate_api_base_url", "https://api.deepseek.com/v1")
+    var aiTranslateApiKey by preference("ai_translate_api_key", "")
+    var aiTranslateModel by preference("ai_translate_model", "deepseek-chat")
+    var aiTranslateTargetLang by preference("ai_translate_target_lang", "简体中文")
+    var aiTranslateIncludeSelf by preferenceBoolean("ai_translate_include_self", false)
+    var aiTranslateShowOriginal by preferenceBoolean("ai_translate_show_original_v2", false)
+    var aiTranslateChannelOverridesJson by preference("ai_translate_channel_overrides_v1", "{}")
+    var aiTranslateOutgoingLang by preference("ai_translate_outgoing_lang_v1", "EN")
+    var aiTranslateOutgoingTone by preference("ai_translate_outgoing_tone_v1", "CASUAL")
+    var aiTranslateStyleMode by preference("ai_translate_style_mode_v1", "AUTO")
+    var aiTranslateChannelStylesJson by preference("ai_translate_channel_styles_v1", "{}")
+    var aiTranslateCustomPrompt by preference("ai_translate_custom_prompt_v1", "")
+    var aiTranslateGlossary by preference("ai_translate_glossary_v1", "")
+    var aiTranslateContextEnabled by preferenceBoolean("ai_translate_context_enabled_v1", true)
+    var aiTranslateDisableThinking by preferenceBoolean("ai_translate_disable_thinking_v1", true)
+
+    var clashEnabled by preferenceBoolean("clash_enabled", false)
+    var clashSubscriptionUrl by preference("clash_subscription_url", "")
+    var clashSelectedNode by preference("clash_selected_node", "")
+    var clashSubscriptionInfo by preference("clash_subscription_info", "")
+    var clashLastUpdatedAt by preferenceLong("clash_last_updated_at", 0L)
+    var clashMixedPort by preferenceInt("clash_mixed_port", 17890)
+    var clashControllerPort by preferenceInt("clash_controller_port", 19090)
+    var clashSkipCertVerify by preferenceBoolean("clash_skip_cert_verify", false)
     var navTabsOrderJson by preference("nav_tabs_order", "[\"home\",\"dm\",\"search\",\"mentions\",\"you\"]")
     var secretTabEnabled by preferenceBoolean("secret_tab_enabled", false)
     var textReplaceJson by preference("text_replace_v1", "[]")
@@ -218,26 +252,34 @@ class Settings(private val settings: KmpSettings) {
         openGuildFolders = key
     }
 
+    @kotlin.concurrent.Volatile
+    var activeAccountScopeId: String? = null
+
+    private fun scopedKey(base: String): String {
+        val acc = activeAccountScopeId?.takeIf { it.isNotBlank() }
+        return if (acc != null) "acc_${acc}_$base" else base
+    }
+
     fun getLastChannel(guildId: String): String? {
-        val id = settings.getString("last_channel_$guildId", "")
+        val id = settings.getString(scopedKey("last_channel_$guildId"), "")
         return if (id.isBlank()) null else id
     }
 
     fun setLastChannel(guildId: String, channelId: String) {
-        settings["last_channel_$guildId"] = channelId
+        settings[scopedKey("last_channel_$guildId")] = channelId
     }
 
     fun getLastGuild(): String? {
-        val id = settings.getString("last_guild", "")
+        val id = settings.getString(scopedKey("last_guild"), "")
         return if (id.isBlank()) null else id
     }
 
     fun setLastGuild(guildId: String) {
-        settings["last_guild"] = guildId
+        settings[scopedKey("last_guild")] = guildId
     }
 
     fun clearLastGuild() {
-        settings.remove("last_guild")
+        settings.remove(scopedKey("last_guild"))
     }
 
     private inline fun <reified T : Enum<T>> preferenceEnum(key: String, defaultValue: T): ReadWriteProperty<Any?, T> =
@@ -314,6 +356,13 @@ class Settings(private val settings: KmpSettings) {
                 settings[key] = value
             }
         }
+
+    fun getRawString(key: String, defaultValue: String = ""): String =
+        settings.getString(key, defaultValue)
+
+    fun putRawString(key: String, value: String) {
+        settings[key] = value
+    }
 
     companion object {
         val shared: Settings by lazy { Settings(createSettings()) }

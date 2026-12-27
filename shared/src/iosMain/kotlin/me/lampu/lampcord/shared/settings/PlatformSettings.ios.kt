@@ -10,7 +10,8 @@ import kotlin.experimental.ExperimentalObjCName
 internal val secureSettingsKeys = setOf(
     "discord_token",
     "saved_accounts",
-    "rust_core_secrets"
+    "rust_core_secrets",
+    "ai_translate_api_key"
 )
 
 @OptIn(ExperimentalSettingsImplementation::class)

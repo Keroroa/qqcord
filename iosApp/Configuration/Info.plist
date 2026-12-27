@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Lampcord</string>
+	<string>QQCord</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -75,16 +75,18 @@
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
 		<false/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Lampcord needs microphone access for voice calls.</string>
+	<string>QQCord needs microphone access for voice calls.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Lampcord needs camera access for voice and video.</string>
+	<string>QQCord needs camera access for voice and video.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Lampcord needs access to your photos to send images.</string>
+	<string>QQCord needs access to your photos to send images.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Lampcord needs access to save images you download.</string>
+	<string>QQCord needs access to save images you download.</string>
 	<key>NSUserTrackingUsageDescription</key>
-	<string>Lampcord does not track you.</string>
+	<string>QQCord does not track you.</string>
 </dict>
 </plist>

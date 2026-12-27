@@ -67,32 +67,46 @@ fun App(onExitApp: () -> Unit = {}) {
         newCoilImageLoader(context)
     }
 
-    LampcordTheme(
-        useDarkTheme = useDarkTheme,
-        pureBlack = pureBlack,
-        seedColor = seedColor,
-        paletteStyle = settingsStore.themePaletteStyle,
-        useMaterialYou = settingsStore.materialYou,
-        themeVariant = settingsStore.discordThemeVariant,
-        appFont = settingsStore.appFont,
-        fontScale = settingsStore.fontScale,
-        customFontPath = settingsStore.customFontPath,
-    ) {
+    val themeContent: @Composable () -> Unit = {
         androidx.compose.runtime.CompositionLocalProvider(
             me.lampu.lampcord.shared.ui.icons.LocalPackIconUrl provides { assetName ->
                 me.lampu.lampcord.shared.ui.icons.ThemePacks.url(settingsStore.iconPack, assetName)
             }
         ) {
-        ProvideIconPack(settingsStore.iconPack) {
-            me.lampu.lampcord.shared.i18n.ProvideAppLocale(languageTag) {
-                ProvideClipboard()
-                MainScreen(onExitApp = onExitApp)
-                PendingInviteHost()
-                CaptchaHost()
-                OAuthConsentHost()
+            ProvideIconPack(settingsStore.iconPack) {
+                me.lampu.lampcord.shared.i18n.ProvideAppLocale(languageTag) {
+                    ProvideClipboard()
+                    MainScreen(onExitApp = onExitApp)
+                    PendingInviteHost()
+                    CaptchaHost()
+                    OAuthConsentHost()
+                }
             }
         }
-        }
+    }
+
+    if (settingsStore.qqUiEnabled) {
+        me.lampu.lampcord.shared.ui.qq.QQTheme(
+            useDarkTheme = useDarkTheme,
+            pureBlack = pureBlack,
+            appFont = settingsStore.appFont,
+            fontScale = settingsStore.fontScale,
+            customFontPath = settingsStore.customFontPath,
+            content = themeContent
+        )
+    } else {
+        LampcordTheme(
+            useDarkTheme = useDarkTheme,
+            pureBlack = pureBlack,
+            seedColor = seedColor,
+            paletteStyle = settingsStore.themePaletteStyle,
+            useMaterialYou = settingsStore.materialYou,
+            themeVariant = settingsStore.discordThemeVariant,
+            appFont = settingsStore.appFont,
+            fontScale = settingsStore.fontScale,
+            customFontPath = settingsStore.customFontPath,
+            content = themeContent
+        )
     }
 }
 

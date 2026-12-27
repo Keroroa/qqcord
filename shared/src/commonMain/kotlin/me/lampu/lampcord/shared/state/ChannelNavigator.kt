@@ -41,7 +41,9 @@ class ChannelNavigator(
             if (channel == null) {
                 val guild = guildId?.let { entityStore.guilds.value[it] }
                 if (guild != null) {
-                    navigationStore.selectGuild(guild) { gatewayManager.sendSubscription(it) }
+                    navigationStore.selectGuild(guild, channelId) { gatewayManager.sendSubscription(it) }
+                } else {
+                    navigationStore.selectChannelById(channelId, explicitlySelected = true)
                 }
                 return@launch
             }
@@ -49,7 +51,11 @@ class ChannelNavigator(
             if (channel.guild_id != null) {
                 val guild = entityStore.guilds.value[channel.guild_id] ?: return@launch
                 if (navigationStore.selectedGuild?.id == guild.id) {
-                    navigationStore.selectChannel(channel, explicitlySelected = true)
+                    if (channel.type in listOf(10, 11, 12)) {
+                        navigationStore.selectThread(channel, explicitlySelected = true)
+                    } else {
+                        navigationStore.selectChannel(channel, explicitlySelected = true)
+                    }
                 } else {
                     navigationStore.selectGuild(guild, channelId) { gatewayManager.sendSubscription(it) }
                 }

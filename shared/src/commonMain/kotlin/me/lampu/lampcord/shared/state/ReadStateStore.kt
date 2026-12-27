@@ -35,6 +35,13 @@ data class NewMarker(
     val ackedAtOpen: String?
 )
 
+data class EntryUnreadSnapshot(
+    val channelId: String,
+    val ackMessageId: String,
+    val lastMessageIdAtEntry: String?,
+    val hadUnreadOnEntry: Boolean
+)
+
 class ReadStateStore(
     private val channelApi: ChannelApi,
     private val userStore: UserStore,
@@ -74,6 +81,10 @@ class ReadStateStore(
     private var atBottom: Boolean = true
     private var voiceChannelId: String? = null
     private var liveMentions: MutableList<Message> = mutableListOf()
+    private var entryFirstHistoryChecked: Boolean = false
+
+    private val _entryUnreadSnapshot = MutableStateFlow<EntryUnreadSnapshot?>(null)
+    val entryUnreadSnapshot: StateFlow<EntryUnreadSnapshot?> = _entryUnreadSnapshot.asStateFlow()
 
     private val _readStates = MutableStateFlow<Map<String, ReadState>>(emptyMap())
     val readStates: StateFlow<Map<String, ReadState>> = _readStates.asStateFlow()
@@ -102,7 +113,11 @@ class ReadStateStore(
     private val settings get() = me.lampu.lampcord.shared.settings.Settings.shared
     private val json = Json
 
-    private var localAcks: MutableMap<String, String> = loadLocalAcks()
+    private var activeAccountId: String? = null
+    private var localAcks: MutableMap<String, String> = mutableMapOf()
+    @kotlin.concurrent.Volatile
+    private var ackGeneration: Long = 0L
+    private val bulkAckJobs = mutableListOf<Job>()
 
     init {
         scope.launch {
@@ -112,8 +127,29 @@ class ReadStateStore(
         }
     }
 
-    private fun loadLocalAcks(): MutableMap<String, String> {
-        val saved = settings.readStateAcks
+    fun setActiveAccount(accountId: String?) {
+        val clean = accountId?.trim()?.takeIf { it.isNotEmpty() }
+        me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) {
+            if (activeAccountId == clean) return@platformSynchronized
+            activeAccountId = clean
+            localAcks = if (clean != null) loadLocalAcks(clean) else mutableMapOf()
+        }
+    }
+
+    private fun ackPrefKey(accountId: String): String = "read_state_acks_v2_$accountId"
+
+    private fun loadLocalAcks(accountId: String): MutableMap<String, String> {
+        var saved = settings.getRawString(ackPrefKey(accountId), "")
+        if (saved.isBlank()) {
+            val migratedOwner = settings.getRawString("qq_v1_prefs_migrated_owner", "")
+            if (migratedOwner.isBlank() || migratedOwner == accountId) {
+                val legacy = settings.readStateAcks
+                if (legacy.isNotBlank() && legacy != "{}") {
+                    saved = legacy
+                    settings.putRawString(ackPrefKey(accountId), saved)
+                }
+            }
+        }
         if (saved.isBlank()) return mutableMapOf()
         return try {
             json.decodeFromString<Map<String, String>>(saved).toMutableMap()
@@ -123,7 +159,8 @@ class ReadStateStore(
     }
 
     private fun persistLocalAcks() {
-        settings.readStateAcks = json.encodeToString(localAcks)
+        val accountId = activeAccountId ?: return
+        settings.putRawString(ackPrefKey(accountId), json.encodeToString(localAcks))
     }
 
     private fun entry(channelId: String): Entry = me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) { entries.getOrPut(channelId) { Entry() } }
@@ -188,18 +225,30 @@ class ReadStateStore(
 
     fun clear() {
         me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) {
+            ackGeneration += 1
             entries.clear()
             meta.clear()
             joinedAt.clear()
             timers.values.forEach { it.cancel() }
             timers.clear()
+            bulkAckJobs.forEach { it.cancel() }
+            bulkAckJobs.clear()
             ackTokens.clear()
+            activeAccountId = null
             localAcks = mutableMapOf()
             liveMentions.clear()
         }
         viewing = null
         atBottom = true
+        entryFirstHistoryChecked = false
+        _entryUnreadSnapshot.value = null
         publish()
+    }
+
+    fun deselectChannelIfCurrent(channelId: String) {
+        if (viewing == channelId) {
+            selectChannel(null)
+        }
     }
 
     fun selectChannel(channelId: String?) {
@@ -209,6 +258,8 @@ class ReadStateStore(
         }
         val previous = viewing
         viewing = channelId
+        var capturedSnapshot: EntryUnreadSnapshot? = null
+        var alreadyResolved = true
         me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) {
             if (previous != null) {
                 entries[previous]?.apply {
@@ -219,9 +270,27 @@ class ReadStateStore(
             }
             if (channelId != null) {
                 val e = entries.getOrPut(channelId) { Entry() }
-                e.ackAtSelect = e.ackMessageId ?: fallbackAck(channelId)
+                val ackAtEntry = e.ackMessageId ?: fallbackAck(channelId)
+                e.ackAtSelect = ackAtEntry
+                val lastAtEntry = e.lastMessageId
+                val hasValidAck = longOf(ackAtEntry) > 0L
+                val hadUnread = hasValidAck && ((lastAtEntry != null && longOf(lastAtEntry) > longOf(ackAtEntry)) || e.unreadCount > 0)
+                if (hadUnread) {
+                    capturedSnapshot = EntryUnreadSnapshot(
+                        channelId = channelId,
+                        ackMessageId = ackAtEntry,
+                        lastMessageIdAtEntry = lastAtEntry,
+                        hadUnreadOnEntry = true
+                    )
+                    alreadyResolved = true
+                } else {
+                    // Allow initial REST history to surface missed-gateway unreads once on entry
+                    alreadyResolved = !hasValidAck
+                }
             }
         }
+        entryFirstHistoryChecked = alreadyResolved
+        _entryUnreadSnapshot.value = capturedSnapshot
         publish()
         channelId?.let { tryAutoAck(it) }
     }
@@ -255,6 +324,19 @@ class ReadStateStore(
         } else {
             e.unreadCount = 0
             e.estimated = false
+        }
+        if (viewing == channelId && !entryFirstHistoryChecked && ids.isNotEmpty()) {
+            entryFirstHistoryChecked = true
+            val ackAtEntry = e.ackAtSelect ?: ack
+            val newestId = e.lastMessageId
+            if (longOf(ackAtEntry) > 0L && newestId != null && longOf(newestId) > longOf(ackAtEntry)) {
+                _entryUnreadSnapshot.value = EntryUnreadSnapshot(
+                    channelId = channelId,
+                    ackMessageId = ackAtEntry,
+                    lastMessageIdAtEntry = newestId,
+                    hadUnreadOnEntry = true
+                )
+            }
         }
         publish()
         tryAutoAck(channelId)
@@ -315,12 +397,31 @@ class ReadStateStore(
         }
         if (sent.isEmpty()) return
         publish()
-        scope.launch { sendBulkAcks(sent) }
+        val gen = ackGeneration
+        lateinit var job: Job
+        job = scope.launch {
+            try {
+                sendBulkAcks(sent, gen)
+            } finally {
+                me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) {
+                    bulkAckJobs.remove(job)
+                }
+            }
+        }
+        me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) {
+            if (gen == ackGeneration) {
+                bulkAckJobs.add(job)
+            } else {
+                job.cancel()
+            }
+        }
     }
 
-    private suspend fun sendBulkAcks(states: List<Pair<String, String>>) {
+    private suspend fun sendBulkAcks(states: List<Pair<String, String>>, gen: Long) {
         states.chunked(100).forEachIndexed { index, chunk ->
+            if (gen != ackGeneration) return
             if (index > 0) delay(1000)
+            if (gen != ackGeneration) return
             channelApi.ackBulk(chunk.toMap())
         }
     }
@@ -352,13 +453,17 @@ class ReadStateStore(
             if (delayMs >= ACK_DELAY_MS) return
             existing.cancel()
         }
+        val gen = ackGeneration
         timers[channelId] = scope.launch {
             delay(delayMs)
-            flushAck(channelId)
+            if (gen == ackGeneration) {
+                flushAck(channelId, gen)
+            }
         }
     }
 
-    private suspend fun flushAck(channelId: String) {
+    private suspend fun flushAck(channelId: String, gen: Long = ackGeneration) {
+        if (gen != ackGeneration) return
         timers.remove(channelId)
         val e = entries[channelId] ?: return
         val message = e.outgoingAck ?: return
@@ -378,7 +483,12 @@ class ReadStateStore(
             lastViewed = lastViewedDays(),
             flags = flags
         )
-        if (newToken != null) ackTokens[channelId] = newToken
+        if (gen != ackGeneration) return
+        if (newToken != null) {
+            me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) {
+                if (gen == ackGeneration) ackTokens[channelId] = newToken
+            }
+        }
     }
 
     private fun lastViewedDays(): Int =
@@ -425,6 +535,10 @@ class ReadStateStore(
         }
 
         val reading = viewing == channelId && atBottom && AppVisibilityStore.isVisibleNow
+        if (viewing == channelId) {
+            // A live message arriving after opening should not retroactively trigger an entry unread banner
+            entryFirstHistoryChecked = true
+        }
         val loaded = entries[channelId]?.loaded == true
         if (reading && loaded && canTrack(channelId)) {
             if (entries[channelId]?.isManualAck != true && ack(channelId, messageId, explicit = false)) {
@@ -508,6 +622,7 @@ class ReadStateStore(
     fun ackToken(channelId: String): String? = ackTokens[channelId]
 
     suspend fun ackMessage(channelId: String, messageId: String) {
+        val gen = ackGeneration
         val e = entry(channelId)
         ackLocal(e, messageId)
         e.outgoingAck = null
@@ -519,6 +634,7 @@ class ReadStateStore(
             e.serverFlags = wanted
             wanted
         } else null
+        if (gen != ackGeneration) return
         val newToken = channelApi.ackMessage(
             channelId = channelId,
             messageId = messageId,
@@ -526,14 +642,32 @@ class ReadStateStore(
             lastViewed = lastViewedDays(),
             flags = flags
         )
-        if (newToken != null) ackTokens[channelId] = newToken
+        if (gen != ackGeneration) return
+        if (newToken != null) {
+            me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) {
+                if (gen == ackGeneration) ackTokens[channelId] = newToken
+            }
+        }
     }
 
     suspend fun ackBulk(readStates: Map<String, String>): Boolean {
+        val gen = ackGeneration
         val valid = readStates.filterValues { longOf(it) > 0L }
         if (valid.isEmpty()) return true
+        if (gen != ackGeneration) return false
         if (!channelApi.ackBulk(valid)) return false
-        applyAcknowledgements(valid)
+        val applied = me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) {
+            if (gen != ackGeneration) return@platformSynchronized false
+            valid.forEach { (channelId, messageId) ->
+                rememberAck(channelId, messageId, persist = false)
+                val e = entries.getOrPut(channelId) { Entry() }
+                ackLocal(e, messageId)
+            }
+            persistLocalAcks()
+            true
+        }
+        if (!applied) return false
+        publish()
         return true
     }
 
@@ -617,22 +751,36 @@ class ReadStateStore(
 
     private fun publish() {
         me.lampu.lampcord.shared.utils.platformSynchronized(stateLock) {
-            val badgeMap = meta.keys.associateWith { badgeFor(it) }
-            _badges.value = badgeMap
-
-            val guildIds = meta.values.mapNotNull { it.guildId }.toSet()
-            val guildMap = guildIds.associateWith { computeGuildBadge(it) }
-            _guildBadges.value = guildMap
-
+            // Single O(C) pass: compute every channel badge once and aggregate guild & DM summaries simultaneously
+            val badgeMap = HashMap<String, ChannelBadge>(meta.size)
+            val guildUnreadMap = HashMap<String, Boolean>()
+            val guildMentionMap = HashMap<String, Int>()
+            val guildMutedCache = HashMap<String, Boolean>()
             var dmUnread = false
             var dmMentions = 0
+
             meta.forEach { (channelId, m) ->
-                if (m.guildId == null && m.type in listOf(1, 3)) {
-                    val badge = badgeFor(channelId)
+                val badge = badgeFor(channelId)
+                badgeMap[channelId] = badge
+                val gid = m.guildId
+                if (gid != null) {
+                    val muted = guildMutedCache.getOrPut(gid) { userGuildSettingsStore.isGuildMuted(gid) }
+                    val prevUnread = guildUnreadMap[gid] == true
+                    guildUnreadMap[gid] = prevUnread || (!muted && badge.unread)
+                    guildMentionMap[gid] = (guildMentionMap[gid] ?: 0) + badge.mentions
+                } else if (m.type == 1 || m.type == 3) {
                     if (badge.unread) dmUnread = true
                     dmMentions += badge.mentions
                 }
             }
+            _badges.value = badgeMap
+
+            val guildMap = HashMap<String, GuildBadge>(guildUnreadMap.size)
+            guildUnreadMap.forEach { (gid, unread) ->
+                guildMap[gid] = GuildBadge(unread = unread, mentions = guildMentionMap[gid] ?: 0)
+            }
+            _guildBadges.value = guildMap
+
             _dmUnread.value = dmUnread
             _dmMentions.value = dmMentions
             _totalMentions.value = guildMap.values.sumOf { it.mentions } + dmMentions

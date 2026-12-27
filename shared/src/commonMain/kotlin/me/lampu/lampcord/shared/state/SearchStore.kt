@@ -34,6 +34,7 @@ class SearchStore(
     var totalSearchResults by mutableStateOf(0)
     val searchHistory = mutableStateListOf<String>()
 
+    private var activeAccountId: String? = null
     private var activeSearch: ResolvedSearch? = null
     private var searchOffset = 0
     private var apiTotal = 0
@@ -43,14 +44,43 @@ class SearchStore(
     val hasMoreResults: Boolean
         get() = searchOffset <= 9_975 && (searchOffset < apiTotal || lastPageFull)
 
-    init {
+    private fun historyPrefKey(accountId: String): String = "search_history_v2_$accountId"
+
+    fun setActiveAccount(accountId: String?) {
+        val clean = accountId?.trim()?.takeIf { it.isNotEmpty() }
+        if (activeAccountId == clean && searchHistory.isNotEmpty()) return
+        activeAccountId = clean
+        searchHistory.clear()
+        if (clean == null) return
         try {
-            val historyJson = Settings.shared.searchHistoryJson
+            var historyJson = Settings.shared.getRawString(historyPrefKey(clean), "")
+            if (historyJson.isBlank()) {
+                val migratedOwner = Settings.shared.getRawString("qq_v1_prefs_migrated_owner", "")
+                if (migratedOwner.isBlank() || migratedOwner == clean) {
+                    val legacy = Settings.shared.searchHistoryJson
+                    if (legacy.isNotBlank() && legacy != "[]") {
+                        historyJson = legacy
+                        Settings.shared.putRawString(historyPrefKey(clean), historyJson)
+                    }
+                }
+            }
             if (historyJson.isNotEmpty()) {
                 val history = json.decodeFromString<List<String>>(historyJson)
                 searchHistory.addAll(history)
             }
-        } catch (e: Exception) { }
+        } catch (_: Exception) { }
+    }
+
+    fun clearHistory() {
+        searchHistory.clear()
+        activeAccountId?.let { accId ->
+            Settings.shared.putRawString(historyPrefKey(accId), "[]")
+        }
+    }
+
+    fun clearHistoryInMemory() {
+        activeAccountId = null
+        searchHistory.clear()
     }
 
     fun performSearch(selectedGuild: Guild?, selectedChannel: Channel?) {
@@ -60,7 +90,9 @@ class SearchStore(
         if (query.isNotBlank() && !searchHistory.contains(query)) {
             searchHistory.add(0, query)
             if (searchHistory.size > 20) searchHistory.removeAt(searchHistory.lastIndex)
-            Settings.shared.searchHistoryJson = json.encodeToString(searchHistory.toList())
+            activeAccountId?.let { accId ->
+                Settings.shared.putRawString(historyPrefKey(accId), json.encodeToString(searchHistory.toList()))
+            }
         }
 
         searchOffset = 0

@@ -32,6 +32,12 @@ on:
       - 'iosApp/**'
       - 'scripts/build_ios.sh'
   workflow_dispatch:
+    inputs:
+      build_ipa:
+        description: 'Build unsigned real-device .ipa (for TrollStore / SideStore / AltStore / Sideloadly)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -48,7 +54,9 @@ jobs:
     permissions:
       contents: read
     with:
-      upload-artifact: ${{ github.event_name == 'workflow_dispatch' }}
+      upload-artifact: true
+      build-ipa: ${{ github.event_name != 'workflow_dispatch' || inputs.build_ipa }}
+      artifact-prefix: 'QQCord-'
       cache-read-only: ${{ github.event_name == 'pull_request' }}
     secrets:
       GRADLE_ENCRYPTION_KEY: ${{ secrets.GRADLE_ENCRYPTION_KEY }}

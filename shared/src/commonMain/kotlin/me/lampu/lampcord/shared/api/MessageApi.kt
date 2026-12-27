@@ -130,6 +130,7 @@ class MessageApi(private val rest: RestClient) {
         poll: Poll? = null,
         tts: Boolean = false,
         onUploadProgress: ((Float) -> Unit)? = null,
+        expectedSessionEpoch: Long? = null,
     ): Message? {
         val settings = Settings.shared
         val bypass = settings.bypassUploadLimit
@@ -177,13 +178,18 @@ class MessageApi(private val rest: RestClient) {
             if (remainingFiles.isNotEmpty()) {
                 sendMessageWithNativeUploads(
                     channelId, finalContent, messageReference, tts, nonce,
-                    stickerIds, effectiveMentions, poll, remainingFiles, onUploadProgress
+                    stickerIds, effectiveMentions, poll, remainingFiles, onUploadProgress,
+                    expectedSessionEpoch = expectedSessionEpoch
                 ) ?: sendMessageMultipart(
                     channelId, finalContent, messageReference, tts, nonce,
-                    stickerIds, effectiveMentions, poll, remainingFiles
+                    stickerIds, effectiveMentions, poll, remainingFiles,
+                    expectedSessionEpoch = expectedSessionEpoch
                 )
             } else {
                 retryTransient(attempts = 3) {
+                    if (expectedSessionEpoch != null && rest.sessionEpoch != expectedSessionEpoch) {
+                        throw CancellationException("Aborted stale sendMessage across session epoch change")
+                    }
                     val response = rest.httpClient.post("${rest.apiBase}/channels/$channelId/messages") {
                         standardHeaders(rest)
                         contentType(ContentType.Application.Json)
@@ -213,9 +219,13 @@ class MessageApi(private val rest: RestClient) {
         poll: Poll?,
         files: List<Pair<String, ByteArray>>,
         onUploadProgress: ((Float) -> Unit)?,
+        expectedSessionEpoch: Long? = null,
     ): Message? {
         val uploadedFilenames = mutableListOf<String>()
         return try {
+            if (expectedSessionEpoch != null && rest.sessionEpoch != expectedSessionEpoch) {
+                throw CancellationException("Aborted stale native upload across session epoch change")
+            }
             val uploadRequests = files.mapIndexed { index, (name, bytes) ->
                 UploadFileRequest(
                     id = index.toString(),
@@ -240,7 +250,7 @@ class MessageApi(private val rest: RestClient) {
                 val (name, bytes) = files[i]
                 val cloud = cloudAttachments[i]
                 if (cloud.upload_url.isBlank() || cloud.upload_filename.isBlank()) {
-                    uploadedFilenames.forEach { deleteUpload(it) }
+                    uploadedFilenames.forEach { deleteUpload(it, expectedSessionEpoch) }
                     return null
                 }
                 val putResp = rest.httpClient.put(cloud.upload_url) {
@@ -251,7 +261,7 @@ class MessageApi(private val rest: RestClient) {
                     }
                 }
                 if (!putResp.status.isSuccess()) {
-                    uploadedFilenames.forEach { deleteUpload(it) }
+                    uploadedFilenames.forEach { deleteUpload(it, expectedSessionEpoch) }
                     return null
                 }
                 uploadedBytes += bytes.size.toLong()
@@ -265,6 +275,9 @@ class MessageApi(private val rest: RestClient) {
                 )
             }
 
+            if (expectedSessionEpoch != null && rest.sessionEpoch != expectedSessionEpoch) {
+                throw CancellationException("Aborted stale native upload commit across session epoch change")
+            }
             val response = rest.httpClient.post("${rest.apiBase}/channels/$channelId/messages") {
                 standardHeaders(rest)
                 contentType(ContentType.Application.Json)
@@ -272,23 +285,25 @@ class MessageApi(private val rest: RestClient) {
             }
             if (response.status.isSuccess()) response.body<Message>() else {
                 Logging.e("Messages", "Send native upload failed ${response.status}: ${runCatching { response.bodyAsText() }.getOrDefault("")}")
-                uploadedFilenames.forEach { deleteUpload(it) }
+                uploadedFilenames.forEach { deleteUpload(it, expectedSessionEpoch) }
                 null
             }
         } catch (e: Exception) {
             if (e is CancellationException) {
-                uploadedFilenames.forEach { runCatching { deleteUpload(it) } }
+                uploadedFilenames.forEach { runCatching { deleteUpload(it, expectedSessionEpoch) } }
                 throw e
             }
             Logging.w("Messages", "Native upload flow failed, falling back to multipart: ${e.message}")
-            uploadedFilenames.forEach { runCatching { deleteUpload(it) } }
+            uploadedFilenames.forEach { runCatching { deleteUpload(it, expectedSessionEpoch) } }
             null
         }
     }
 
-    private suspend fun deleteUpload(uploadFilename: String) {
+    private suspend fun deleteUpload(uploadFilename: String, expectedSessionEpoch: Long? = null) {
+        if (expectedSessionEpoch != null && rest.sessionEpoch != expectedSessionEpoch) return
         runCatching {
             val segment = uploadFilename.encodeURLPathComponent()
+            if (expectedSessionEpoch != null && rest.sessionEpoch != expectedSessionEpoch) return
             rest.httpClient.delete("${rest.apiBase}/attachments/$segment") {
                 standardHeaders(rest)
             }
@@ -318,8 +333,12 @@ class MessageApi(private val rest: RestClient) {
         allowedMentions: AllowedMentions?,
         poll: Poll?,
         files: List<Pair<String, ByteArray>>,
+        expectedSessionEpoch: Long? = null,
     ): Message? {
         return retryTransient(attempts = 3) {
+            if (expectedSessionEpoch != null && rest.sessionEpoch != expectedSessionEpoch) {
+                throw CancellationException("Aborted stale multipart send across session epoch change")
+            }
             val attachmentMetadata = files.mapIndexed { index, (name, _) ->
                 AttachmentRequest(id = index.toString(), filename = name)
             }

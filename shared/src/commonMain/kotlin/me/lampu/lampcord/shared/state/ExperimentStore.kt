@@ -19,4 +19,9 @@ class ExperimentStore {
     }
 
     fun getBucket(name: String): Int = userExperiments[name] ?: -1
+
+    fun clear() {
+        userExperiments.clear()
+        guildExperiments.clear()
+    }
 }

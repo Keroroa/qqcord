@@ -3,4 +3,6 @@
     <!-- EncryptedSharedPreferences is backed by Android Keystore keys that are not restored
          reliably across installs/restores, which can corrupt login/settings state. -->
     <exclude domain="sharedpref" path="lampcord_encrypted_settings.xml" />
+    <!-- Plaintext AI translation cache contains recent chat message excerpts and translations. -->
+    <exclude domain="file" path="ai_translate_cache_v1.json" />
 </full-backup-content>

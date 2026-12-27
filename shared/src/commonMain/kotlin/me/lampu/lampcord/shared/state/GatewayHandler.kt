@@ -26,14 +26,30 @@ class GatewayHandler(
     private val memberListStore: MemberListStore,
     private val voiceStore: VoiceStore
 ) {
+    /**
+     * Optional hook wired by SessionManager to validate that READY's user matches
+     * the expected target account and to commit active session metadata.
+     * Returning `false` aborts READY ingestion.
+     */
+    var onReadySessionCommit: ((user: User, token: String, sessionEpoch: Long) -> Boolean)? = null
+    var onReadyNavigationHook: ((userId: String) -> Boolean)? = null
+    var isEpochCurrent: ((sessionEpoch: Long) -> Boolean)? = null
+    var onResumedSession: ((sessionEpoch: Long) -> Unit)? = null
+
     fun handleGatewayEvent(payload: GatewayPayload) {
         if (RustCoreMode.enabled) {
             Logging.d("GatewayHandler", "RustCoreMode enabled; ignoring Kotlin gateway event ${payload.t}")
             return
         }
+        val check = isEpochCurrent
+        if (check != null && !check(payload.sessionEpoch)) {
+            Logging.d("GatewayHandler", "Skipping stale gateway event ${payload.t} (epoch=${payload.sessionEpoch})")
+            return
+        }
         when (payload.t) {
             "READY" -> handleReady(payload)
             "RESUMED" -> {
+                onResumedSession?.invoke(payload.sessionEpoch)
                 navigationStore.isConnected = true
                 navigationStore.isConnecting = false
                 messageStore.handleConnected()
@@ -49,17 +65,25 @@ class GatewayHandler(
                 data.jsonObject["user"]?.let { json.decodeFromJsonElement<User>(it) }
             } catch (e: Exception) { null }
 
-            user?.let { u ->
-                userStore.setCurrentUser(u, data.jsonObject["user"]?.jsonObject)
-                val token = Settings.shared.discordToken
-                if (token.isNotBlank()) {
-                    tokenStore.addAccount(token, u)
-                }
+            if (user == null || user.id.isBlank()) {
+                Logging.e("GatewayHandler", "READY payload missing valid user; refusing to mark session connected")
+                return
             }
 
-            // Mark the session usable before decoding optional READY fields. If any
-            // optional field fails to decode, the client must not stay stuck in the
-            // "connecting" state with an undrained outgoing message queue.
+            val payloadToken = payload.authToken?.trim().orEmpty()
+            val commitHook = onReadySessionCommit
+            if (commitHook != null && !commitHook(user, payloadToken, payload.sessionEpoch)) {
+                Logging.w("GatewayHandler", "READY rejected by SessionManager (epoch=${payload.sessionEpoch}, user=${user.id})")
+                return
+            }
+
+            userStore.setCurrentUser(user, data.jsonObject["user"]?.jsonObject)
+            if (payloadToken.isNotBlank()) {
+                tokenStore.addOrUpdateAccount(payloadToken, user, markActive = true)
+            }
+            readStateStore.setActiveAccount(user.id)
+
+            // Mark the session usable after user & account scope have been validated.
             navigationStore.isConnected = true
             navigationStore.isConnecting = false
             messageStore.handleConnected()
@@ -115,6 +139,7 @@ class GatewayHandler(
                     ?: settings?.guild_positions?.mapNotNull { it.jsonPrimitive.contentOrNull ?: it.toString() }
                     ?: emptyList()
                 
+                if (isEpochCurrent?.invoke(payload.sessionEpoch) == false) return
                 guildStore.setGuilds(ready.guilds, guildOrder)
                 guildStore.setPrivateChannels(ready.private_channels)
 
@@ -149,7 +174,8 @@ class GatewayHandler(
 
                 voiceStore.handleReady(data.jsonObject)
 
-                if (navigationStore.selectedGuild == null && navigationStore.selectedChannel == null && !navigationStore.isFriendsSelected) {
+                val handledByPendingNav = onReadyNavigationHook?.invoke(user.id) == true
+                if (!handledByPendingNav && navigationStore.selectedGuild == null && navigationStore.selectedChannel == null && !navigationStore.isFriendsSelected) {
                     navigationStore.restoreLastState { gatewayManager.sendSubscription(it) }
                 }
 

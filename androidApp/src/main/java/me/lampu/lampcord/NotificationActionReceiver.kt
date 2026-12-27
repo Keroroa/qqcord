@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import me.lampu.lampcord.shared.api.ChannelApi
 import me.lampu.lampcord.shared.api.MessageApi
 import me.lampu.lampcord.shared.notifications.MessageNotifier
+import me.lampu.lampcord.shared.state.SessionManager
 import me.lampu.lampcord.shared.state.UserStore
 import me.lampu.lampcord.shared.utils.Logging
 import org.koin.core.context.GlobalContext
@@ -19,6 +20,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val channelId = intent.getStringExtra(NotificationHelper.EXTRA_CHANNEL_ID) ?: return
         val guildId = intent.getStringExtra(NotificationHelper.EXTRA_GUILD_ID)
+        val expectedAccountId = intent.getStringExtra(NotificationHelper.EXTRA_ACCOUNT_ID)
 
         when (intent.action) {
             ACTION_DISMISSED -> NotificationHelper.dismissChannel(context, channelId)
@@ -28,12 +30,31 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val text = results?.getCharSequence(NotificationHelper.KEY_TEXT_REPLY)?.toString()?.trim()
                 if (text.isNullOrBlank()) return
                 val koin = GlobalContext.get()
+                val activeAccountId = koin.get<UserStore>().currentUser.value?.id
+                val expectedEpoch = koin.get<SessionManager>().sessionEpoch.value
+                // Fail-closed: require explicit matching accountId so old/legacy notifications never act under a switched account
+                if (expectedAccountId.isNullOrBlank() || activeAccountId.isNullOrBlank() || expectedAccountId != activeAccountId) {
+                    Logging.w(TAG, "Ignoring stale notification reply ($expectedAccountId != $activeAccountId)")
+                    NotificationHelper.dismissChannel(context, channelId)
+                    return
+                }
                 val messageApi = koin.get<MessageApi>()
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
-                        val sent = messageApi.sendMessage(channelId, text)
+                        // Re-verify active account & epoch right before network dispatch and bind epoch to retries
+                        if (koin.get<UserStore>().currentUser.value?.id != expectedAccountId ||
+                            koin.get<SessionManager>().sessionEpoch.value != expectedEpoch
+                        ) return@launch
+                        val sent = messageApi.sendMessage(
+                            channelId = channelId,
+                            content = text,
+                            expectedSessionEpoch = expectedEpoch
+                        )
                         if (sent == null) return@launch
+                        if (koin.get<UserStore>().currentUser.value?.id != expectedAccountId ||
+                            koin.get<SessionManager>().sessionEpoch.value != expectedEpoch
+                        ) return@launch
                         val currentLastId = NotificationMessageCache.getMeta(channelId)?.lastMessageId
                         if (currentLastId == null || sent.id > currentLastId) {
                             NotificationMessageCache.updateLastMessageId(channelId, sent.id)
@@ -62,10 +83,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
             ACTION_MARK_READ -> {
                 val messageId = intent.getStringExtra(NotificationHelper.EXTRA_MESSAGE_ID) ?: return
                 val koin = GlobalContext.get()
+                val activeAccountId = koin.get<UserStore>().currentUser.value?.id
+                if (expectedAccountId.isNullOrBlank() || activeAccountId.isNullOrBlank() || expectedAccountId != activeAccountId) {
+                    Logging.w(TAG, "Ignoring stale notification mark-read ($expectedAccountId != $activeAccountId)")
+                    NotificationHelper.dismissChannel(context, channelId)
+                    return
+                }
                 val channelApi = koin.get<ChannelApi>()
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
+                        if (koin.get<UserStore>().currentUser.value?.id != expectedAccountId) return@launch
                         channelApi.ackMessage(channelId, messageId)
                         (koin.get<MessageNotifier>() as? AndroidMessageNotifier)
                             ?.dismissChannelNotifications(channelId)

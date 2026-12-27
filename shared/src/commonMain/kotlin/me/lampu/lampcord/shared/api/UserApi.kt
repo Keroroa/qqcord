@@ -501,12 +501,15 @@ class UserApi(private val rest: RestClient) {
     }
 
     suspend fun unregisterPushToken(token: String, authToken: String): Boolean {
-        if (authToken.isBlank() || token.isBlank()) return false
+        val cleanAuth = authToken.trim()
+        if (cleanAuth.isBlank() || token.isBlank()) return false
         return try {
             val response = rest.httpClient.delete("${rest.apiBase}/users/@me/devices") {
-                standardHeaders(rest)
-                // The session may already be cleared by the time this request runs.
-                header(HttpHeaders.Authorization, authToken)
+                // Use loginHeaders (no rest.token & no SessionEpochAttrKey) so we send exactly
+                // ONE Authorization header for the outgoing account and a 401 can never log out
+                // the newly switched account.
+                loginHeaders(rest)
+                header(HttpHeaders.Authorization, cleanAuth)
                 contentType(ContentType.Application.Json)
                 setBody(buildJsonObject {
                     put("provider", "gcm")

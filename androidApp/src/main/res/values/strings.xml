@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Lampcord</string>
+    <string name="app_name">QQCord</string>
     <string name="notification_channel_messages">Messages</string>
     <string name="notification_channel_direct_messages">Direct Messages</string>
     <string name="notification_channel_messages_description">Guild channels, group DMs and direct messages</string>

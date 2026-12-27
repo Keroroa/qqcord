@@ -616,6 +616,7 @@ class GuildStore(
     fun clear() {
         _guildIds.value = emptyList()
         _privateChannelIds.value = emptySet()
+        _joinedThreadIds.value = emptySet()
         guildUnreadStates.clear()
         guildMentionStates.clear()
     }

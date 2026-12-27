@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.FilterQuality
@@ -47,8 +48,11 @@ fun AccountPicker(
     onAccountSelected: (SavedAccount) -> Unit,
     onAddAccount: () -> Unit
 ) {
-    val accounts = tokenStore.getAccounts()
     val currentUser by userStore.currentUser.collectAsState()
+    val rawAccounts by tokenStore.accountsFlow.collectAsState()
+    val accounts = remember(rawAccounts, currentUser?.id) {
+        tokenStore.orderedAccounts(activeUserId = currentUser?.id)
+    }
 
     Surface(
         modifier = Modifier.width(360.dp).wrapContentHeight(),

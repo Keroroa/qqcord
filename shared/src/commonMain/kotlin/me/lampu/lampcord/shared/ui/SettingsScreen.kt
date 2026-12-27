@@ -240,7 +240,7 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         showLogoutConfirmation = false
-                        sessionManager.disconnect()
+                        sessionManager.signOut()
                         dismissSettings()
                     },
                     modifier = Modifier.fillMaxWidth(),

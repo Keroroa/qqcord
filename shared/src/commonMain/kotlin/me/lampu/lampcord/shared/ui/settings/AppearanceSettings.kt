@@ -171,6 +171,16 @@ fun AppearanceSettingsContent(
         Material3SettingsGroup(
             title = "Display",
             items = buildList {
+                if (isMobile) {
+                    add(
+                        switchSettingsItem(
+                            title = "QQ 9.x 风格界面 (NTQQ)",
+                            description = "将移动端布局、消息流（服务器折叠模式）、联系人与气泡聊天切换为现代 QQ 体验。",
+                            checked = settingsStore.qqUiEnabled,
+                            onCheckedChange = { settingsStore.qqUiEnabled = it }
+                        )
+                    )
+                }
                 add(
                     choiceSettingsItem(
                         title = "UI Density",

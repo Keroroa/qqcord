@@ -72,16 +72,20 @@ class MessageLogger(
         }
     }
 
+    private fun scopedId(accountId: String, messageId: String): String = "$accountId:$messageId"
+    private fun scopedChannelId(accountId: String, channelId: String): String = "$accountId:$channelId"
+
     fun logMessage(message: Message) {
         val settings = Settings.shared
         if (!settings.messageLoggerEnabled) return
         if (message.isEphemeral) return
+        val accountId = userStore.currentUser.value?.id?.takeIf { it.isNotBlank() } ?: return
         if (settings.messageLoggerIgnoreBots && message.author?.bot == true) return
-        if (settings.messageLoggerIgnoreSelf && message.author?.id == userStore.currentUser.value?.id) return
+        if (settings.messageLoggerIgnoreSelf && message.author?.id == accountId) return
 
         val entity = MessageEntity(
-            id = message.id,
-            channelId = message.channel_id,
+            id = scopedId(accountId, message.id),
+            channelId = scopedChannelId(accountId, message.channel_id),
             authorId = message.author?.id,
             authorName = message.author?.username,
             content = message.content,
@@ -97,15 +101,17 @@ class MessageLogger(
         val settings = Settings.shared
         if (!settings.messageLoggerEnabled) return
         if (message.isEphemeral) return
+        val accountId = userStore.currentUser.value?.id?.takeIf { it.isNotBlank() } ?: return
         if (settings.messageLoggerIgnoreBots && message.author?.bot == true) return
-        if (settings.messageLoggerIgnoreSelf && message.author?.id == userStore.currentUser.value?.id) return
+        if (settings.messageLoggerIgnoreSelf && message.author?.id == accountId) return
 
-        submit(LogWrite.Edit(message.id, message.content, json.encodeToString(message)))
+        submit(LogWrite.Edit(scopedId(accountId, message.id), message.content, json.encodeToString(message)))
     }
 
     fun logDelete(messageId: String) {
         if (!Settings.shared.messageLoggerEnabled) return
-        submit(LogWrite.Delete(messageId))
+        val accountId = userStore.currentUser.value?.id?.takeIf { it.isNotBlank() } ?: return
+        submit(LogWrite.Delete(scopedId(accountId, messageId)))
     }
 
     fun clearLoggedMessages(onComplete: () -> Unit = {}) {
@@ -113,9 +119,10 @@ class MessageLogger(
     }
 
     suspend fun getLoggedMessages(channelId: String): List<Message> {
+        val accountId = userStore.currentUser.value?.id?.takeIf { it.isNotBlank() } ?: return emptyList()
         return withContext(Dispatchers.Default) {
             try {
-                val entities = messageDao.getMessagesForChannel(channelId)
+                val entities = messageDao.getMessagesForChannel(scopedChannelId(accountId, channelId))
                 entities.map { entity ->
                     val base = try {
                         json.decodeFromString<Message>(entity.jsonPayload)

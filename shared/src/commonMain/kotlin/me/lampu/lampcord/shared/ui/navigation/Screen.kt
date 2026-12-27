@@ -120,5 +120,11 @@ sealed class Screen : NavKey {
     data object GuildListSettings : Screen()
 
     @Serializable
+    data object AiTranslationSettings : Screen()
+
+    @Serializable
+    data object ClashAccelerator : Screen()
+
+    @Serializable
     data class ThemeEditor(val themeJson: String) : Screen()
 }

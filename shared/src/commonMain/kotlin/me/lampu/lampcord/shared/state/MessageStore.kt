@@ -51,6 +51,26 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
+enum class UnreadLoadResult {
+    REACHED,
+    CAPPED_AT_LIMIT,
+    FAILED
+}
+
+fun hasLatestPageGap(cachedDescending: List<Message>, latestPageDescending: List<Message>): Boolean {
+    val latestOldest = latestPageDescending
+        .asSequence()
+        .filterNot { it.isPending }
+        .mapNotNull { it.id.toLongOrNull() }
+        .minOrNull() ?: return false
+    val cachedNewest = cachedDescending
+        .asSequence()
+        .filterNot { it.isPending }
+        .mapNotNull { it.id.toLongOrNull() }
+        .maxOrNull() ?: return false
+    return latestOldest > cachedNewest
+}
+
 class MessageStore(
     private val messageApi: MessageApi,
     private val channelApi: ChannelApi,
@@ -113,6 +133,24 @@ class MessageStore(
 
     private val messageNonceIds = mutableMapOf<String, String>()
     private val messageTasks = mutableMapOf<String, MessageTask>()
+    @kotlin.concurrent.Volatile
+    private var activeSessionEpoch: Long = 0L
+    private val sessionScopeLock = me.lampu.lampcord.shared.utils.PlatformLock()
+    private var sessionJob: Job = kotlinx.coroutines.SupervisorJob()
+    private var sessionScope: CoroutineScope = CoroutineScope(scope.coroutineContext + sessionJob)
+
+    fun setSessionEpoch(epoch: Long) {
+        activeSessionEpoch = epoch
+    }
+
+    private fun resetSessionScope() {
+        me.lampu.lampcord.shared.utils.platformSynchronized(sessionScopeLock) {
+            sessionJob.cancel()
+            val nextJob = kotlinx.coroutines.SupervisorJob()
+            sessionJob = nextJob
+            sessionScope = CoroutineScope(scope.coroutineContext + nextJob)
+        }
+    }
 
     private class CompiledReplaceRules(
         val source: List<TextReplaceRule>,
@@ -237,8 +275,10 @@ class MessageStore(
         val channel = selectionStore.selectedChannel ?: return
         if (pinnedLoading) return
         pinnedLoading = true
-        scope.launch {
+        val requestEpoch = activeSessionEpoch
+        sessionScope.launch {
             try {
+                if (requestEpoch != activeSessionEpoch) return@launch
                 if (reset) {
                     pinnedMessages.clear()
                     pinnedBefore = null
@@ -291,28 +331,46 @@ class MessageStore(
     }
 
     fun clear() {
+        activeSessionEpoch++
         messageCache.clear()
         channelAccessOrder.clear()
+        lastTypingEmissionMillis.clear()
         _activeMessages.value = emptyList()
+        _uploadProgress.value = null
         _hasMoreHistory.value = emptyMap()
         _loadingHistoryChannels.value = emptySet()
+        draftMessages.clear()
+        replyingTo = null
+        editingMessage = null
+        pendingFiles.clear()
+        pinnedMessages.clear()
+        pinnedHasMore = false
+        pinnedLoading = false
+        pinnedBefore = null
+        pinnedChannelId = null
+        scrollToMessageId = null
+        highlightedMessageId = null
+        hoveredMessageId = null
         historyLoadingJobs.values.forEach { it.cancel() }
         historyLoadingJobs.clear()
-        // Pending sends belong to the account being logged out; cancelling and
-        // removing them here prevents them from being drained under the next account.
-        // Clear the nonce/task maps in the same place and order as the pending
-        // queues so a logout cannot leave stale send state behind.
+        // Synchronously cancel all per-session coroutines (pinned loads, history jumps,
+        // logged loads, and pending message send/retry loops) so an old account's
+        // in-flight retryTransient can never fire under the newly switched account.
+        resetSessionScope()
+        queues.values.toList().forEach { it.cancelAll() }
+        queues.clear()
+        messageNonceIds.clear()
+        messageTasks.clear()
         scope.launch {
             clearPendingQueues(queues, queuesMutex)
-            messageNonceIds.clear()
-            messageTasks.clear()
         }
     }
 
     fun loadLoggedMessages(channelId: String) {
-        scope.launch {
+        val requestEpoch = activeSessionEpoch
+        sessionScope.launch {
             val logged = messageLogger.getLoggedMessages(channelId)
-            if (logged.isNotEmpty()) {
+            if (requestEpoch == activeSessionEpoch && logged.isNotEmpty()) {
                 addMessages(channelId, logged)
             }
         }
@@ -443,6 +501,31 @@ class MessageStore(
             recordAccess(channelId)
             publishMessages(channelId)
         }
+    }
+
+    /**
+     * Merges a newly fetched latest page into cache, self-healing timeline gaps
+     * (e.g. after jumpToMessage or long offline periods where >50 messages elapsed).
+     */
+    fun replaceOrMergeLatestPage(channelId: String, newMessages: List<Message>) {
+        if (newMessages.isEmpty()) return
+        val existing = messageCache[channelId].orEmpty()
+        val preprocessed = newMessages.map { msg ->
+            preprocess(msg).also { messageLogger.logMessage(it) }
+        }.sortedByDescending { it.id.toLongOrNull() ?: 0L }
+
+        if (existing.isNotEmpty() && hasLatestPageGap(existing, preprocessed)) {
+            val pending = existing.filter { it.isPending }
+            val replaced = (preprocessed + pending)
+                .distinctBy { it.id }
+                .sortedByDescending { it.id.toLongOrNull() ?: 0L }
+            messageCache[channelId] = replaced
+            _hasMoreHistory.update { it + (channelId to true) }
+            recordAccess(channelId)
+            publishMessages(channelId)
+            return
+        }
+        mergeMessages(channelId, newMessages)
     }
 
     fun latestCachedMessageId(channelId: String): String? =
@@ -687,15 +770,84 @@ class MessageStore(
         }
     }
 
+    /**
+     * Pages older history continuously (zero timeline gaps) until [ackMessageId] is covered
+     * or [maxPages] pages of [pageSize] messages have been fetched.
+     */
+    suspend fun loadHistoryUntilAckId(
+        channelId: String,
+        guildId: String?,
+        threadId: String?,
+        ackMessageId: String,
+        maxPages: Int = 2,
+        pageSize: Int = 100
+    ): UnreadLoadResult {
+        val ackLong = ackMessageId.toLongOrNull() ?: return UnreadLoadResult.REACHED
+        val requestEpoch = activeSessionEpoch
+
+        fun isCovered(): Boolean {
+            val current = messageCache[channelId].orEmpty().filterNot { it.isPending }
+            if (current.isEmpty()) return false
+            val oldest = current.minOfOrNull { it.id.toLongOrNull() ?: Long.MAX_VALUE } ?: return false
+            val hasMore = _hasMoreHistory.value[channelId] ?: true
+            return oldest <= ackLong || !hasMore
+        }
+
+        if (isCovered()) return UnreadLoadResult.REACHED
+
+        _loadingHistoryChannels.update { it + channelId }
+        try {
+            repeat(maxPages) {
+                if (requestEpoch != activeSessionEpoch) return UnreadLoadResult.FAILED
+                val before = messageCache[channelId]
+                    ?.asSequence()
+                    ?.filterNot { it.isPending }
+                    ?.lastOrNull()?.id ?: return UnreadLoadResult.FAILED
+                val more = messageApi.getChannelMessagesPage(
+                    channelId = threadId ?: channelId,
+                    limit = pageSize,
+                    before = before
+                ) ?: return UnreadLoadResult.FAILED
+                if (requestEpoch != activeSessionEpoch) return UnreadLoadResult.FAILED
+
+                if (more.isEmpty()) {
+                    _hasMoreHistory.update { it + (channelId to false) }
+                    return UnreadLoadResult.REACHED
+                }
+                more.forEach { msg ->
+                    msg.author?.let { author ->
+                        msg.member?.let { m -> userStore.cacheMember(guildId ?: "", author.id, m) }
+                    }
+                }
+                addMessages(channelId, more)
+                if (isCovered()) return UnreadLoadResult.REACHED
+                // Only treat empty page as strict EOF (individual malformed messages may reduce decoded count to 99/100)
+            }
+            return if (isCovered()) UnreadLoadResult.REACHED else UnreadLoadResult.CAPPED_AT_LIMIT
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logging.w("MessageStore", "loadHistoryUntilAckId failed for $channelId: ${e.message}")
+            return UnreadLoadResult.FAILED
+        } finally {
+            _loadingHistoryChannels.update { it - channelId }
+        }
+    }
+
+    private var jumpSequence: Long = 0L
+
     fun jumpToMessage(channelId: String, messageId: String) {
         if (messageCache[channelId]?.any { it.id == messageId } == true) {
             scrollToMessageId = messageId
             return
         }
 
-        scope.launch {
+        val requestEpoch = activeSessionEpoch
+        val seq = ++jumpSequence
+        sessionScope.launch {
             try {
                 val around = messageApi.getMessagesAround(channelId, messageId)
+                if (requestEpoch != activeSessionEpoch || seq != jumpSequence) return@launch
                 if (around.isNotEmpty()) {
                     around.forEach { msg ->
                         msg.author?.let { author ->
@@ -705,11 +857,12 @@ class MessageStore(
                         }
                     }
                     addMessages(channelId, around)
+                    scrollToMessageId = messageId
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logging.e("MessageStore", "Failed to jump to message $messageId: ${e.message}")
-            } finally {
-                scrollToMessageId = messageId
             }
         }
     }
@@ -787,7 +940,20 @@ class MessageStore(
 
         handleMessageCreate(tempMessage)
 
-        val task = MessageTask(nonce, channelId, content, replyTo, files, forwardFrom, stickerIds, allowedMentions, poll, tts)
+        val taskEpoch = activeSessionEpoch
+        val task = MessageTask(
+            nonce = nonce,
+            channelId = channelId,
+            content = content,
+            replyTo = replyTo,
+            files = files,
+            forwardFrom = forwardFrom,
+            stickerIds = stickerIds,
+            allowedMentions = allowedMentions,
+            poll = poll,
+            tts = tts,
+            sessionEpoch = taskEpoch
+        )
         messageTasks[nonce] = task
         if (messageTasks.size > CACHE_MAX_MESSAGES_ACTIVE_CHANNEL) {
             messageTasks.keys.firstOrNull()?.let { messageTasks.remove(it) }
@@ -795,6 +961,7 @@ class MessageStore(
 
         scope.launch {
             queuesMutex.withLock {
+                if (task.sessionEpoch != activeSessionEpoch) return@withLock
                 val queue = queues.getOrPut(channelId) { MessageQueue(channelId) }
                 queue.enqueue(task)
             }
@@ -818,16 +985,26 @@ class MessageStore(
             if (isProcessing || queue.isEmpty()) return
             isProcessing = true
 
-            processingJob = scope.launch {
+            processingJob = sessionScope.launch {
                 try {
                     while (true) {
                         val task = queue.firstOrNull() ?: break
+                        if (task.sessionEpoch != activeSessionEpoch) {
+                            queue.removeFirstOrNull()
+                            messageTasks.remove(task.nonce)
+                            continue
+                        }
                         var succeeded = false
                         var failureDelayMs = 0L
                         try {
                             val contentToSend = transformOutgoingContent(task.content)
                             Logging.d("MessageStore", "Sending message: nonce=${task.nonce} channel=${task.channelId}")
 
+                            if (task.sessionEpoch != activeSessionEpoch) {
+                                queue.removeFirstOrNull()
+                                messageTasks.remove(task.nonce)
+                                continue
+                            }
                             if (task.files.isNotEmpty()) _uploadProgress.value = 0f
                             val message = withTimeoutOrNull(60000.milliseconds) {
                                 messageApi.sendMessage(
@@ -841,10 +1018,17 @@ class MessageStore(
                                     allowedMentions = task.allowedMentions,
                                     poll = task.poll,
                                     tts = task.tts,
-                                    onUploadProgress = { p -> _uploadProgress.value = p }
+                                    onUploadProgress = { p -> _uploadProgress.value = p },
+                                    expectedSessionEpoch = task.sessionEpoch
                                 )
                             }
                             _uploadProgress.value = null
+
+                            if (task.sessionEpoch != activeSessionEpoch) {
+                                queue.removeFirstOrNull()
+                                messageTasks.remove(task.nonce)
+                                continue
+                            }
 
                             if (message != null) {
                                 handleMessageCreate(message)
@@ -855,7 +1039,10 @@ class MessageStore(
                                 handleFailure(task, "Failed to send")
                                 failureDelayMs = backoff.fail()
                             }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
+                            if (task.sessionEpoch != activeSessionEpoch) break
                             handleFailure(task, e.message ?: "Error")
                             failureDelayMs = backoff.fail()
                         }
@@ -905,10 +1092,14 @@ class MessageStore(
         val channelId = message.channel_id
         val nonce = message.nonce ?: return
 
-        scope.launch {
+        val retryEpoch = activeSessionEpoch
+        sessionScope.launch {
             queuesMutex.withLock {
-                val queue = queues[channelId] ?: return@launch
-                val task = messageTasks[nonce] ?: MessageTask(nonce, channelId, message.content, null, emptyList(), null)
+                if (retryEpoch != activeSessionEpoch) return@withLock
+                val queue = queues[channelId] ?: return@withLock
+                val existing = messageTasks[nonce]
+                val task = existing?.copy(sessionEpoch = retryEpoch)
+                    ?: MessageTask(nonce, channelId, message.content, null, emptyList(), null, sessionEpoch = retryEpoch)
 
                 val channelMessages = messageCache[channelId]?.toMutableList() ?: return@launch
                 val index = channelMessages.indexOfFirst { it.nonce == nonce }
@@ -1184,5 +1375,6 @@ internal data class MessageTask(
     val stickerIds: List<String>? = null,
     val allowedMentions: AllowedMentions? = null,
     val poll: Poll? = null,
-    val tts: Boolean = false
+    val tts: Boolean = false,
+    val sessionEpoch: Long = 0L
 )

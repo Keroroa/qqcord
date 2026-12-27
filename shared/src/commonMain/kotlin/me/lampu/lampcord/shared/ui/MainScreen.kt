@@ -13,13 +13,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import me.lampu.lampcord.shared.state.*
 import me.lampu.lampcord.shared.settings.Settings
 import me.lampu.lampcord.shared.ui.baseplates.*
 import me.lampu.lampcord.shared.ui.components.*
 import me.lampu.lampcord.shared.utils.getPlatformName
 import org.koin.compose.koinInject
+
+private sealed interface MainScreenStage {
+    data class Connected(val epoch: Long) : MainScreenStage
+    data class Connecting(val epoch: Long) : MainScreenStage
+    data object LoggedOut : MainScreenStage
+}
 
 @Composable
 fun MainScreen(
@@ -31,10 +40,21 @@ fun MainScreen(
     userStore: UserStore = koinInject(),
     guildStore: GuildStore = koinInject(),
     tokenStore: TokenStore = koinInject(),
+    settingsStore: SettingsStore = koinInject(),
+    sessionManager: SessionManager = koinInject(),
     onExitApp: () -> Unit = {}
 ) {
     val currentUser by userStore.currentUser.collectAsState()
     val guilds by guildStore.guilds.collectAsState()
+    val sessionEpoch by sessionManager.sessionEpoch.collectAsState()
+    val accountNotice by sessionManager.accountNotice.collectAsState()
+
+    LaunchedEffect(accountNotice) {
+        if (accountNotice != null) {
+            delay(4000)
+            sessionManager.clearAccountNotice()
+        }
+    }
 
     var showOnboarding by remember {
         mutableStateOf(
@@ -64,9 +84,11 @@ fun MainScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val reduceMotion = Settings.shared.reduceMotion
 
-        val loadingMessage = remember(navigationStore.isConnecting, messageStore.loadingMessages.size) {
+        val loadingMessage = remember(navigationStore.isConnecting, messageStore.loadingMessages.size, settingsStore.qqUiEnabled) {
             if (navigationStore.isConnecting) {
-                if (messageStore.loadingMessages.isNotEmpty()) {
+                if (settingsStore.qqUiEnabled) {
+                    "正在连接消息服务..."
+                } else if (messageStore.loadingMessages.isNotEmpty()) {
                     messageStore.loadingMessages.random()
                 } else "Connecting to Discord..."
             } else ""
@@ -88,9 +110,15 @@ fun MainScreen(
                     )
                 }
             }
+            val stage = when {
+                navigationStore.isConnected -> MainScreenStage.Connected(sessionEpoch)
+                navigationStore.isConnecting || (!RustCoreMode.enabled && Settings.shared.discordToken.isNotBlank()) ->
+                    MainScreenStage.Connecting(sessionEpoch)
+                else -> MainScreenStage.LoggedOut
+            }
             AnimatedContent(
                 modifier = Modifier.weight(1f),
-                targetState = navigationStore.isConnected to navigationStore.isConnecting,
+                targetState = stage,
                 transitionSpec = {
                     if (reduceMotion) {
                         EnterTransition.None togetherWith ExitTransition.None
@@ -99,9 +127,9 @@ fun MainScreen(
                     }
                 },
                 label = "MainScreenContentTransition"
-            ) { (isConnected, isConnecting) ->
-                when {
-                    isConnected -> {
+            ) { currentStage ->
+                when (currentStage) {
+                    is MainScreenStage.Connected -> {
                         MainAdaptiveScaffold(
                             navigationStore = navigationStore,
                             profileStore = profileStore,
@@ -110,19 +138,23 @@ fun MainScreen(
                             onExitApp = onExitApp
                         )
                     }
-                    isConnecting || Settings.shared.discordToken.isNotBlank() -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                ContainedLoadingIndicator(modifier = Modifier.size(48.dp))
-                                Spacer(Modifier.height(16.dp))
-                                Text(
-                                    text = loadingMessage,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                    is MainScreenStage.Connecting -> {
+                        if (settingsStore.qqUiEnabled) {
+                            me.lampu.lampcord.shared.ui.qq.QQConnectingScreen()
+                        } else {
+                            Box(
+                                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    ContainedLoadingIndicator(modifier = Modifier.size(48.dp))
+                                    Spacer(Modifier.height(16.dp))
+                                    Text(
+                                        text = loadingMessage,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -139,6 +171,42 @@ fun MainScreen(
         if (navigationStore.isConnected) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 InAppNotificationHost()
+            }
+        }
+
+        accountNotice?.let { notice ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Surface(
+                    color = if (settingsStore.qqUiEnabled) Color(0xFF1E293B) else MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = if (settingsStore.qqUiEnabled) Color.White else MaterialTheme.colorScheme.inverseOnSurface,
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = notice,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(
+                            onClick = { sessionManager.clearAccountNotice() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("知道了", fontSize = 12.sp, color = Color(0xFF38BDF8))
+                        }
+                    }
+                }
             }
         }
 

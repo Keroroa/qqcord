@@ -150,6 +150,15 @@ val storeModule = module {
     single { ApplicationStore(get(), get()) }
     single { TokenStore(json = get()) }
     single { SettingsStore(userApi = get()) }
+    single { AiTranslationStore(settingsStore = get(), scope = get()) }
+    single(createdAtStart = true) {
+        me.lampu.lampcord.shared.clash.ClashProxyStore(
+            settingsStore = get(),
+            gatewayManager = get(),
+            scope = get(),
+            reconnectGateway = { get<SessionManager>().reconnectCurrent("clash_proxy_changed") }
+        )
+    }
     single { FavoritesStore(json = get()) }
     single { DmCategoriesStore(json = get()) }
     single { ThemeStore(scope = get()) }
@@ -185,7 +194,20 @@ val storeModule = module {
             typingStore = get(), commandStore = get(), voiceStore = get(),
             updateManager = get(), themeStore = get(),
             pushTokenRegistrar = getOrNull<PushTokenRegistrar>(),
-            notifier = getOrNull<MessageNotifier>()
+            notifier = getOrNull<MessageNotifier>(),
+            profileStore = get(),
+            searchStore = get(),
+            autocompleteStore = get(),
+            mentionsStore = get(),
+            finderStore = get(),
+            experimentStore = get(),
+            settingsStore = get(),
+            notificationStore = get(),
+            appErrorStore = get(),
+            aiTranslationStore = get(),
+            favoritesStore = get(),
+            dmCategoriesStore = get(),
+            channelNavigator = get()
         )
     }
 

@@ -32,6 +32,13 @@ sealed class ForgotPasswordResult {
     data class Failed(val message: String) : ForgotPasswordResult()
 }
 
+sealed class TokenVerifyResult {
+    data class Success(val user: me.lampu.lampcord.shared.model.User) : TokenVerifyResult()
+    data object InvalidToken : TokenVerifyResult()
+    data object RateLimited : TokenVerifyResult()
+    data class NetworkError(val message: String) : TokenVerifyResult()
+}
+
 private const val NETWORK_ERROR_MESSAGE = "Could not reach Discord. Check your connection and try again."
 private const val PASSWORD_UPDATE_MESSAGE =
     "Discord needs you to change your password before you can sign in. Update it on discord.com, then try again."
@@ -40,8 +47,8 @@ class AuthApi(
     val rest: RestClient,
 ) {
 
-    fun setToken(token: String?) {
-        rest.setToken(token)
+    fun setToken(token: String?, epoch: Long = rest.sessionEpoch) {
+        rest.setToken(token, epoch)
     }
 
     suspend fun getFingerprint(): String? {
@@ -333,16 +340,32 @@ class AuthApi(
         }
     }
 
-    suspend fun getCurrentUser(token: String): me.lampu.lampcord.shared.model.User? {
+    suspend fun verifyToken(token: String): TokenVerifyResult {
+        val clean = token.trim()
+        if (clean.isEmpty()) return TokenVerifyResult.InvalidToken
         return try {
             val response = rest.httpClient.get("${rest.apiBase}/users/@me") {
                 loginHeaders(rest)
-                header(io.ktor.http.HttpHeaders.Authorization, token)
+                header(io.ktor.http.HttpHeaders.Authorization, clean)
             }
-            if (response.status.isSuccess()) response.body() else null
+            when {
+                response.status.isSuccess() -> TokenVerifyResult.Success(response.body())
+                response.status.value == 401 || response.status.value == 403 -> TokenVerifyResult.InvalidToken
+                response.status.value == 429 -> TokenVerifyResult.RateLimited
+                else -> TokenVerifyResult.NetworkError("服务返回异常状态（HTTP ${response.status.value}）")
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Logging.e("Auth", "Error fetching current user: ${e.message}")
-            null
+            Logging.e("Auth", "Error verifying token: ${e.message}")
+            TokenVerifyResult.NetworkError("无法连接 Discord 服务器，请检查网络或切换代理节点")
+        }
+    }
+
+    suspend fun getCurrentUser(token: String): me.lampu.lampcord.shared.model.User? {
+        return when (val res = verifyToken(token)) {
+            is TokenVerifyResult.Success -> res.user
+            else -> null
         }
     }
 

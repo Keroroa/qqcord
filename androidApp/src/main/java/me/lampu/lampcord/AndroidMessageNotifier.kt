@@ -18,6 +18,7 @@ import me.lampu.lampcord.shared.notifications.isDirectMessageChannel
 import me.lampu.lampcord.shared.model.previewText
 import me.lampu.lampcord.shared.settings.Settings
 import me.lampu.lampcord.shared.state.NotificationStore
+import me.lampu.lampcord.shared.state.TokenStore
 import me.lampu.lampcord.shared.state.UserStore
 import me.lampu.lampcord.shared.utils.Logging
 
@@ -25,8 +26,14 @@ class AndroidMessageNotifier(
     private val context: Context,
     private val notificationStore: NotificationStore,
     private val userStore: UserStore,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val tokenStore: TokenStore? = null
 ) : MessageNotifier {
+
+    private fun resolveActiveAccountId(): String? {
+        userStore.currentUser.value?.id?.takeIf { it.isNotBlank() }?.let { return it }
+        return tokenStore?.findByToken(Settings.shared.discordToken)?.user?.id?.takeIf { it.isNotBlank() }
+    }
 
     override val isInForeground: Boolean
         get() = AppLifecycleTracker.isInForeground
@@ -103,7 +110,7 @@ class AndroidMessageNotifier(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             NotificationHelper.publishConversationShortcut(
-                context, channelId, data.message.guild_id, conversationName, avatar
+                context, channelId, data.message.guild_id, conversationName, avatar, resolveActiveAccountId()
             )
         }
 
@@ -145,21 +152,22 @@ class AndroidMessageNotifier(
             context, channelId, meta.conversationName, meta.isDirectMessage
         )
 
+        val resolvedAccountId = resolveActiveAccountId()
         val builder = baseBuilder(context, channelForNotice, meta, messages, avatar)
 
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .setContentIntent(NotificationHelper.buildContentIntent(context, channelId, meta.guildId))
+            .setContentIntent(NotificationHelper.buildContentIntent(context, channelId, meta.guildId, resolvedAccountId))
             .setDeleteIntent(NotificationHelper.buildDeleteIntent(context, channelId))
-            .addAction(NotificationHelper.buildReplyAction(context, channelId, meta.guildId))
-            .addAction(NotificationHelper.buildMarkReadAction(context, channelId, meta.guildId, meta.lastMessageId))
+            .addAction(NotificationHelper.buildReplyAction(context, channelId, meta.guildId, resolvedAccountId))
+            .addAction(NotificationHelper.buildMarkReadAction(context, channelId, meta.guildId, meta.lastMessageId, resolvedAccountId))
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bubbleIcon = avatar?.let(IconCompat::createWithBitmap)
                 ?: IconCompat.createWithResource(context, R.drawable.ic_stat_notify)
             builder.setBubbleMetadata(
                 NotificationCompat.BubbleMetadata.Builder(
-                    NotificationHelper.buildBubbleIntent(context, channelId, meta.guildId),
+                    NotificationHelper.buildBubbleIntent(context, channelId, meta.guildId, resolvedAccountId),
                     bubbleIcon
                 )
                     .setDesiredHeight(600)
@@ -213,6 +221,7 @@ class AndroidMessageNotifier(
         )
 
         val messages = NotificationMessageCache.getMessages(channelId)
+        val resolvedAccountId = resolveActiveAccountId()
         val builder = baseBuilder(
             context,
             channelForNotice,
@@ -223,10 +232,10 @@ class AndroidMessageNotifier(
         )
 
             .setOnlyAlertOnce(messages.size > 1)
-            .setContentIntent(NotificationHelper.buildContentIntent(context, channelId, data.message.guild_id))
+            .setContentIntent(NotificationHelper.buildContentIntent(context, channelId, data.message.guild_id, resolvedAccountId))
             .setDeleteIntent(NotificationHelper.buildDeleteIntent(context, channelId))
-            .addAction(NotificationHelper.buildReplyAction(context, channelId, data.message.guild_id))
-            .addAction(NotificationHelper.buildMarkReadAction(context, channelId, data.message.guild_id, data.message.id))
+            .addAction(NotificationHelper.buildReplyAction(context, channelId, data.message.guild_id, resolvedAccountId))
+            .addAction(NotificationHelper.buildMarkReadAction(context, channelId, data.message.guild_id, data.message.id, resolvedAccountId))
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && Settings.shared.notificationSound) {
             builder.setDefaults(Notification.DEFAULT_SOUND)
@@ -296,7 +305,7 @@ class AndroidMessageNotifier(
             ?: IconCompat.createWithResource(context, R.drawable.ic_stat_notify)
         builder.setBubbleMetadata(
             NotificationCompat.BubbleMetadata.Builder(
-                NotificationHelper.buildBubbleIntent(context, channelId, data.message.guild_id),
+                NotificationHelper.buildBubbleIntent(context, channelId, data.message.guild_id, resolveActiveAccountId()),
                 icon
             )
                 .setDesiredHeight(600)

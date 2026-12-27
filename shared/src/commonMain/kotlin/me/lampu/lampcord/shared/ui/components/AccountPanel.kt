@@ -456,7 +456,7 @@ fun AccountPanel(
                         userStore = userStore,
                         onAccountSelected = { account ->
                             if (account.user.id != user.id) {
-                                sessionManager.switchAccount(account.token)
+                                sessionManager.switchToAccount(account.user.id)
                             }
                             showAccountPicker = false
                         },
@@ -477,7 +477,11 @@ fun AccountPanel(
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background
                     ) {
-                        me.lampu.lampcord.shared.ui.LoginScreen(onBack = { showAddAccountDialog = false }, onLoginSuccess = { showAddAccountDialog = false })
+                        me.lampu.lampcord.shared.ui.LoginScreen(
+                            onBack = { showAddAccountDialog = false },
+                            isAddAccountMode = true,
+                            onLoginSuccess = { showAddAccountDialog = false }
+                        )
                     }
                 }
             }

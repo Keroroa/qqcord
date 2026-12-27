@@ -10,6 +10,8 @@ object NotificationIds {
 
     const val INCOMING_CALL = 4202
 
+    const val CLASH_ACCELERATOR = 4203
+
     const val GROUP_SUMMARY = -1
 
     fun forMessage(channelId: String): Int = MESSAGE_BASE or (channelId.hashCode() and MESSAGE_MASK)

@@ -363,8 +363,7 @@ private fun SearchScreenContent(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             IconButton(onClick = {
-                                                searchStore.searchHistory.clear()
-                                                Settings.shared.searchHistoryJson = "[]"
+                                                searchStore.clearHistory()
                                             }) {
                                                 Icon(Icons.Filled.Delete(), null, modifier = Modifier.size(18.dp))
                                             }

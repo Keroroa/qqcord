@@ -16,20 +16,38 @@ data class DmCategory(
 
 class DmCategoriesStore(private val json: Json) {
     val categories = mutableStateListOf<DmCategory>()
+    private var activeAccountId: String? = null
 
-    init {
-        load()
-    }
+    private fun prefKey(accountId: String): String = "dm_categories_v2_$accountId"
 
-    private fun load() {
+    fun setActiveAccount(accountId: String?) {
+        val clean = accountId?.trim()?.takeIf { it.isNotEmpty() }
+        if (activeAccountId == clean && categories.isNotEmpty()) return
+        activeAccountId = clean
+        categories.clear()
+        if (clean == null) return
         try {
-            val stored = Settings.shared.dmCategoriesJson
+            var stored = Settings.shared.getRawString(prefKey(clean), "")
+            if (stored.isBlank()) {
+                val migratedOwner = Settings.shared.getRawString("qq_v1_prefs_migrated_owner", "")
+                if (migratedOwner.isBlank() || migratedOwner == clean) {
+                    val legacy = Settings.shared.dmCategoriesJson
+                    if (legacy.isNotBlank() && legacy != "[]") {
+                        stored = legacy
+                        Settings.shared.putRawString(prefKey(clean), stored)
+                    }
+                }
+            }
             if (stored.isNotBlank()) {
-                categories.clear()
                 categories.addAll(json.decodeFromString<List<DmCategory>>(stored))
             }
         } catch (_: Exception) {
         }
+    }
+
+    fun clearInMemory() {
+        activeAccountId = null
+        categories.clear()
     }
 
     fun addCategory(name: String, channelId: String? = null): DmCategory {
@@ -106,6 +124,7 @@ class DmCategoriesStore(private val json: Json) {
     fun categoryForChannel(channelId: String): DmCategory? = categories.firstOrNull { channelId in it.channelIds }
 
     private fun persist() {
-        Settings.shared.dmCategoriesJson = json.encodeToString(categories.toList())
+        val accountId = activeAccountId ?: return
+        Settings.shared.putRawString(prefKey(accountId), json.encodeToString(categories.toList()))
     }
 }
