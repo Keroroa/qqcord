@@ -243,31 +243,31 @@ fun QQMessagesTab(
         }
     }
 
-    // Gently prefetch unread visible chat channels so their exact unread chat message counts
-    // populate on Home without marking any channel as read.
-    val prefetchedUnreadCountIds = remember(currentUser?.id) { mutableSetOf<String>() }
-    LaunchedEffect(displayedConversations.take(10).map { "${it.key}:${it.isUnread}:${it.unreadCount}" }, currentUser?.id) {
+    // Observe the rows actually on screen. Each request reads at most one page and never acknowledges it.
+    val visibleRows by rememberUpdatedState(displayedConversations)
+    LaunchedEffect(currentUser?.id, refreshEpoch) {
         if (currentUser?.id == null) return@LaunchedEffect
-        val candidates = displayedConversations.take(10).mapNotNull { item ->
-            if (!item.isUnread || item.unreadCount > 0 || item.isMuted) return@mapNotNull null
-            when (item) {
-                is QQConversationItem.DirectMessage -> item.channel.id to null
-                is QQConversationItem.GroupDm -> item.channel.id to null
-                is QQConversationItem.ServerTextChannel -> item.channel.id to item.guild.id
-                is QQConversationItem.ServerFolder -> null
-            }
-        }.filter { (chId, _) -> chId !in prefetchedUnreadCountIds }.take(5)
-
-        for ((chId, gid) in candidates) {
-            prefetchedUnreadCountIds.add(chId)
-            if (messageStore.hasMessages(chId)) {
-                readStateStore.onHistory(chId)
-            } else {
-                messageStore.loadMoreMessages(chId, gid, null)
-                delay(450)
-                if (messageStore.hasMessages(chId)) {
-                    readStateStore.onHistory(chId)
+        val attempted = mutableSetOf<String>()
+        snapshotFlow {
+            if (listState.isScrollInProgress) emptyList() else
+                listState.layoutInfo.visibleItemsInfo.mapNotNull { row ->
+                    val item = visibleRows.getOrNull(row.index) ?: return@mapNotNull null
+                    if (!item.isUnread || item.isMuted || (item.unreadCount > 0 && !item.unreadEstimated)) {
+                        return@mapNotNull null
+                    }
+                    when (item) {
+                        is QQConversationItem.DirectMessage -> item.channel.id
+                        is QQConversationItem.GroupDm -> item.channel.id
+                        is QQConversationItem.ServerTextChannel -> item.channel.id
+                        is QQConversationItem.ServerFolder -> null
+                    }
                 }
+        }.collect { ids ->
+            for (id in ids) {
+                if (listState.isScrollInProgress) break
+                if (!attempted.add(id)) continue
+                readStateStore.refreshUnreadCount(id)
+                delay(450)
             }
         }
     }
@@ -1264,6 +1264,7 @@ private fun QQConversationRow(
                         QQUnreadBadge(
                             mentionCount = item.mentionCount,
                             unreadCount = item.unreadCount,
+                            estimated = item.unreadEstimated,
                             isUnread = item.isUnread,
                             isMuted = item.isMuted
                         )
@@ -1288,17 +1289,13 @@ fun QQUnreadBadge(
     unreadCount: Int,
     isUnread: Boolean,
     isMuted: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    estimated: Boolean = false
 ) {
     val palette = LocalQQPalette.current
-    val displayNumber = when {
-        !isMuted && unreadCount > 0 -> unreadCount
-        isMuted && mentionCount > 0 -> maxOf(unreadCount, mentionCount)
-        else -> 0
-    }
+    val text = if (!isMuted || mentionCount > 0) qqUnreadLabel(unreadCount, estimated) else null
     when {
-        displayNumber > 0 -> {
-            val text = if (displayNumber > 99) "99+" else displayNumber.toString()
+        text != null -> {
             Box(
                 modifier = modifier
                     .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)

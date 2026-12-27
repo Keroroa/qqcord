@@ -304,6 +304,23 @@ class ReadStateStore(
         if (!was && atBottom) tryAutoAck(channelId)
     }
 
+    suspend fun refreshUnreadCount(channelId: String) {
+        val e = entries[channelId] ?: return
+        val ack = ackedThrough(channelId)
+        if (!hasUnread(e, ack) || (e.unreadCount > 0 && !e.estimated)) return
+        val ids = messageStore.latestMessageIds(channelId) ?: return
+        // Discard stale responses after an account switch, a read or a newer gateway event.
+        if (entries[channelId] !== e || ackedThrough(channelId) != ack) return
+        if (e.unreadCount > 0 && !e.estimated) return
+        val newest = ids.maxOfOrNull { longOf(it) } ?: return
+        if (newest != longOf(e.lastMessageId)) return
+        val count = ids.count { longOf(it) > longOf(ack) }
+        if (count == 0) return
+        e.unreadCount = count
+        e.estimated = count == ids.size && ids.size >= 100
+        publish()
+    }
+
     fun onHistory(channelId: String) {
         val ids = messageStore.cachedMessages(channelId).map { it.id }.filter { it.isNotBlank() }
         val fallback = fallbackAck(channelId)
@@ -555,6 +572,9 @@ class ReadStateStore(
             )
         val e = entry(channelId)
         if (e.oldestUnread == null) e.oldestUnread = messageId
+        if (e.unreadCount == 0 && longOf(previousLast) > longOf(ackedThrough(channelId))) {
+            e.estimated = true
+        }
         e.unreadCount += 1
         if (pings) e.mentionCount += 1
         publish()

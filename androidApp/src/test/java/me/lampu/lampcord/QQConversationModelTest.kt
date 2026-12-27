@@ -21,6 +21,9 @@ import me.lampu.lampcord.shared.ui.qq.computeQQUnreadJumpInfo
 import me.lampu.lampcord.shared.ui.qq.formatMessagePreview
 import me.lampu.lampcord.shared.ui.qq.formatQQListTimeUtc
 import me.lampu.lampcord.shared.ui.qq.formatQQPresenceLabel
+import me.lampu.lampcord.shared.ui.qq.isQQAnnouncementOrNonChatChannel
+import me.lampu.lampcord.shared.ui.qq.qqChatBadgeSummary
+import me.lampu.lampcord.shared.ui.qq.qqUnreadLabel
 import me.lampu.lampcord.shared.ui.qq.snowflakeToEpochMillis
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -348,6 +351,8 @@ class QQConversationModelTest {
         val rulesCh = Channel(id = "c_rules", type = 0, name = "公告通知", guild_id = guild.id, position = 2)
 
         assertFalse(isQQAnnouncementOrNonChatChannel(chatCh))
+        assertFalse(isQQAnnouncementOrNonChatChannel(chatCh.copy(name = "technology")))
+        assertTrue(isQQAnnouncementOrNonChatChannel(chatCh.copy(name = "server-announcements")))
         assertTrue(isQQAnnouncementOrNonChatChannel(announceCh))
         assertTrue(isQQAnnouncementOrNonChatChannel(rulesCh))
 
@@ -361,7 +366,7 @@ class QQConversationModelTest {
                 rulesCh.id to ChannelBadge(unread = true, mentions = 5, unreadCount = 5)
             ),
             guildBadges = mapOf(guild.id to GuildBadge(unread = true, mentions = 16)),
-            recentIds = emptyMap(),
+            recentIds = mapOf(chatCh.id to "100", announceCh.id to "200"),
             mutedChannelIds = emptySet(),
             mutedGuildIds = emptySet(),
             localPinnedKeys = emptySet(),
@@ -373,7 +378,48 @@ class QQConversationModelTest {
         val chatRow = items.filterIsInstance<QQConversationItem.ServerTextChannel>().single()
         assertEquals(17, chatRow.unreadCount)
         val folderRow = items.filterIsInstance<QQConversationItem.ServerFolder>().single()
+        assertEquals(chatCh.id, folderRow.latestChannel?.id)
         assertEquals(17, folderRow.unreadCount)
         assertEquals(2, folderRow.mentionCount)
+    }
+
+    @Test
+    fun announcementOnlyGuildCannotFallBackToATextNoticeOrGuildMentions() {
+        val guild = Guild(id = "g", name = "公告社区")
+        val notice = Channel(id = "notice", type = 0, guild_id = guild.id, name = "公告通知")
+        val news = Channel(id = "news", type = 5, guild_id = guild.id, name = "news")
+        val rows = buildQQConversationList(
+            privateChannels = emptyList(), guilds = listOf(guild),
+            allChannels = listOf(notice, news).associateBy { it.id },
+            channelBadges = listOf(notice, news).associate { it.id to ChannelBadge(unread = true, mentions = 5, unreadCount = 7) },
+            guildBadges = mapOf(guild.id to GuildBadge(unread = true, mentions = 10)),
+            recentIds = emptyMap(), mutedChannelIds = emptySet(), mutedGuildIds = emptySet(),
+            localPinnedKeys = emptySet(), users = emptyMap(), relationships = emptyList(),
+            presences = emptyMap(), currentUserId = "me"
+        )
+        val folder = rows.single() as QQConversationItem.ServerFolder
+        assertFalse(folder.isUnread)
+        assertEquals(0, folder.unreadCount)
+        assertEquals(0, folder.mentionCount)
+    }
+
+    @Test
+    fun bottomBadgeSumsOnlyEligibleChatsAndNeverInventsAnUnknownCount() {
+        val dm = Channel(id = "dm", type = 1)
+        val chat = Channel(id = "chat", type = 0, guild_id = "g", name = "general")
+        val excluded = listOf(chat.copy(id = "ann", type = 5), chat.copy(id = "rules", name = "rules"),
+            chat.copy(id = "muted"))
+        val privateChats = listOf(dm, dm.copy(id = "spam", is_spam = true), dm.copy(id = "request", is_message_request = true))
+        val badges = (privateChats + excluded + chat).associate { it.id to ChannelBadge(unread = true, mentions = 1, unreadCount = 17) }
+        val total = qqChatBadgeSummary(privateChats, excluded + chat, badges) { it.id == "muted" }
+        assertEquals(34, total.count)
+        assertFalse(total.estimated)
+        val unknown = qqChatBadgeSummary(listOf(dm), emptyList(), mapOf(dm.id to ChannelBadge(unread = true, mentions = 8))) { false }
+        assertTrue(unknown.hasUnread)
+        assertNull(qqUnreadLabel(unknown.count, unknown.estimated))
+        assertEquals("17", qqUnreadLabel(17, false))
+        assertEquals("50+", qqUnreadLabel(50, true))
+        assertEquals("99+", qqUnreadLabel(100, false))
+        assertFalse(qqChatBadgeSummary(emptyList(), excluded, badges) { it.id == "muted" }.hasUnread)
     }
 }

@@ -172,7 +172,6 @@ private fun QQMobileBaseplateRoot(
     val privateChannels by guildStore.privateChannels.collectAsState()
     val allChannels by guildStore.allGuildChannels.collectAsState()
     val channelBadges by readStateStore.badges.collectAsState()
-    val guildBadges by readStateStore.guildBadges.collectAsState()
     val relationships by relationshipStore.relationships.collectAsState()
 
     val scope = rememberCoroutineScope()
@@ -307,40 +306,14 @@ private fun QQMobileBaseplateRoot(
     // Aggregate unread CHAT message counts for QQ bottom tab (exclude spam/muted DMs and Announcement channels)
     val userGuildSettingsStore: UserGuildSettingsStore = koinInject()
     val userGuildSettings by userGuildSettingsStore.userGuildSettings.collectAsState()
-    val totalMessageBadge = remember(privateChannels, allChannels, channelBadges, userGuildSettings) {
-        val dmCount = privateChannels.sumOf { ch ->
-            if (ch.is_message_request == true || ch.is_spam == true) return@sumOf 0
-            if (userGuildSettingsStore.isChannelMuted(null, ch.id)) return@sumOf 0
-            val b = channelBadges[ch.id]
-            when {
-                b == null -> 0
-                b.unreadCount > 0 -> b.unreadCount
-                b.unread -> 1
-                else -> 0
-            }
-        }
-        val guildChatCount = allChannels.values.sumOf { ch ->
-            val gid = ch.guild_id ?: return@sumOf 0
-            if (isQQAnnouncementOrNonChatChannel(ch)) return@sumOf 0
-            if (userGuildSettingsStore.isGuildMuted(gid) || userGuildSettingsStore.isChannelMuted(gid, ch.id)) return@sumOf 0
-            val b = channelBadges[ch.id] ?: return@sumOf 0
-            b.unreadCount
-        }
-        dmCount + guildChatCount
-    }
-    val hasAnyUnread = remember(privateChannels, allChannels, channelBadges, userGuildSettings) {
-        privateChannels.any { ch ->
-            ch.is_message_request != true && ch.is_spam != true &&
-                !userGuildSettingsStore.isChannelMuted(null, ch.id) &&
-                channelBadges[ch.id]?.let { it.unread || it.unreadCount > 0 } == true
-        } || allChannels.values.any { ch ->
-            val gid = ch.guild_id ?: return@any false
-            !isQQAnnouncementOrNonChatChannel(ch) &&
-                !userGuildSettingsStore.isGuildMuted(gid) &&
-                !userGuildSettingsStore.isChannelMuted(gid, ch.id) &&
-                channelBadges[ch.id]?.let { it.unread || it.unreadCount > 0 } == true
+    val chatBadge = remember(privateChannels, allChannels, channelBadges, userGuildSettings) {
+        qqChatBadgeSummary(privateChannels, allChannels.values, channelBadges) { ch ->
+            ch.guild_id?.let { userGuildSettingsStore.isGuildMuted(it) } == true ||
+                userGuildSettingsStore.isChannelMuted(ch.guild_id, ch.id)
         }
     }
+    val totalMessageBadge = chatBadge.count
+    val hasAnyUnread = chatBadge.hasUnread
     val incomingFriendCount = remember(relationships) {
         relationships.count { it.type == 3 }
     }
@@ -534,7 +507,7 @@ private fun QQMobileBaseplateRoot(
                             bottomBar = {
                                 QQBottomNavigationBar(
                                     selectedTab = selectedTab,
-                                    messageBadgeCount = totalMessageBadge,
+                                    messageBadgeLabel = qqUnreadLabel(totalMessageBadge, chatBadge.estimated),
                                     hasUnreadDot = hasAnyUnread,
                                     contactsBadgeCount = incomingFriendCount,
                                     dynamicBadgeCount = replyLaterCount,
@@ -945,7 +918,7 @@ private fun QQMobileBaseplateRoot(
 @Composable
 private fun QQBottomNavigationBar(
     selectedTab: QQBottomTab,
-    messageBadgeCount: Int,
+    messageBadgeLabel: String?,
     hasUnreadDot: Boolean,
     contactsBadgeCount: Int,
     dynamicBadgeCount: Int = 0,
@@ -994,7 +967,7 @@ private fun QQBottomNavigationBar(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp).size(24.dp)
                         )
                         if (tab == QQBottomTab.MESSAGES) {
-                            if (messageBadgeCount > 0) {
+                            if (messageBadgeLabel != null) {
                                 Box(
                                     modifier = Modifier
                                         .offset(x = 2.dp, y = (-2).dp)
@@ -1005,7 +978,7 @@ private fun QQBottomNavigationBar(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = if (messageBadgeCount > 99) "99+" else messageBadgeCount.toString(),
+                                        text = messageBadgeLabel,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,

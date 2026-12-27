@@ -382,6 +382,10 @@ class MessageStore(
         }
     }
 
+    // Read a single latest page without changing the selected chat, history cache or read cursor.
+    internal suspend fun latestMessageIds(channelId: String): List<String>? =
+        messageApi.getChannelMessagesPage(channelId, limit = 100)?.map { it.id }
+
     fun hasMessages(channelId: String): Boolean {
         return messageCache[channelId]?.isNotEmpty() == true
     }

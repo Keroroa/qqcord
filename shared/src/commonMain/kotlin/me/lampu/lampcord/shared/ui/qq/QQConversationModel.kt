@@ -180,6 +180,7 @@ sealed class QQConversationItem {
     abstract val isPinned: Boolean
     abstract val isUnread: Boolean
     abstract val unreadCount: Int
+    abstract val unreadEstimated: Boolean
     abstract val mentionCount: Int
     abstract val isMuted: Boolean
 
@@ -198,6 +199,7 @@ sealed class QQConversationItem {
         override val unreadCount: Int,
         override val mentionCount: Int,
         override val isMuted: Boolean,
+        override val unreadEstimated: Boolean = false,
     ) : QQConversationItem()
 
     data class GroupDm(
@@ -214,6 +216,7 @@ sealed class QQConversationItem {
         override val unreadCount: Int,
         override val mentionCount: Int,
         override val isMuted: Boolean,
+        override val unreadEstimated: Boolean = false,
     ) : QQConversationItem()
 
     data class ServerTextChannel(
@@ -232,6 +235,7 @@ sealed class QQConversationItem {
         override val unreadCount: Int,
         override val mentionCount: Int,
         override val isMuted: Boolean,
+        override val unreadEstimated: Boolean = false,
     ) : QQConversationItem()
 
     data class ServerFolder(
@@ -250,6 +254,7 @@ sealed class QQConversationItem {
         override val unreadCount: Int,
         override val mentionCount: Int,
         override val isMuted: Boolean,
+        override val unreadEstimated: Boolean = false,
     ) : QQConversationItem()
 }
 
@@ -360,9 +365,10 @@ private val CHAT_CHANNEL_PRIORITY_KEYWORDS = listOf(
     "chat", "general", "lobby", "talk", "lounge", "main", "discussion",
     "chinese", "cn", "中文", "聊天", "闲聊", "灌水", "讨论", "综合", "大厅", "主频道", "水群", "交流"
 )
-private val NON_CHAT_CHANNEL_KEYWORDS = listOf(
-    "rule", "welcome", "verify", "announce", "changelog", "notice", "faq", "info", "bot-cmd", "log",
-    "规则", "欢迎", "验证", "公告", "通知", "日志", "说明"
+// Match English words so e.g. "technology" is not mistaken for a log channel.
+private val NON_CHAT_CHANNEL_NAME = Regex(
+    "(^|[^a-z])(rules?|welcome|verify|announce(ments?)?|changelogs?|notices?|faq|info|bot-cmd|logs?)([^a-z]|$)" +
+        "|规则|欢迎|验证|公告|通知|日志|说明"
 )
 
 fun isQQAnnouncementOrNonChatChannel(
@@ -374,16 +380,48 @@ fun isQQAnnouncementOrNonChatChannel(
     if (type != 0 && type != 1 && type != 3) return true
     if (channel.guild_id != null) {
         val lower = channelNameFormatter(channel.name ?: "").lowercase()
-        if (NON_CHAT_CHANNEL_KEYWORDS.any { lower.contains(it) }) return true
+        if (NON_CHAT_CHANNEL_NAME.containsMatchIn(lower)) return true
     }
     return false
+}
+
+fun qqUnreadLabel(count: Int, estimated: Boolean): String? = when {
+    count <= 0 -> null
+    count > 99 -> "99+"
+    estimated -> "$count+"
+    else -> count.toString()
+}
+
+data class QQChatBadgeSummary(val count: Int, val estimated: Boolean, val hasUnread: Boolean)
+
+fun qqChatBadgeSummary(
+    privateChannels: List<Channel>,
+    guildChannels: Collection<Channel>,
+    badges: Map<String, ChannelBadge>,
+    isMuted: (Channel) -> Boolean
+): QQChatBadgeSummary {
+    var count = 0
+    var estimated = false
+    var hasUnread = false
+    fun include(ch: Channel) {
+        val badge = badges[ch.id] ?: return
+        if (!badge.unread && badge.unreadCount <= 0) return
+        if (isMuted(ch) || isQQAnnouncementOrNonChatChannel(ch)) return
+        hasUnread = true
+        count += badge.unreadCount
+        if (badge.estimated || badge.unreadCount == 0) estimated = true
+    }
+    privateChannels.forEach { ch ->
+        if (ch.is_message_request != true && ch.is_spam != true) include(ch)
+    }
+    guildChannels.forEach { ch -> if (ch.guild_id != null) include(ch) }
+    return QQChatBadgeSummary(count, estimated, hasUnread)
 }
 
 private fun chatChannelPriorityScore(cleanName: String, type: Int?): Int {
     val lower = cleanName.lowercase()
     var score = if ((type ?: 0) == 0) 100 else 10
     if (CHAT_CHANNEL_PRIORITY_KEYWORDS.any { lower.contains(it) }) score += 200
-    if (NON_CHAT_CHANNEL_KEYWORDS.any { lower.contains(it) }) score -= 120
     return score
 }
 
@@ -396,13 +434,9 @@ private fun selectPrimaryGuildChatChannels(
 ): List<Channel> {
     if (guildChannels.isEmpty()) return emptyList()
     // Strictly pure text chat channels (type == 0); never surface voice/stage/forum/announcement channels on Home
-    val pureText = guildChannels.filter { (it.type ?: -1) == 0 }
-    if (pureText.isEmpty()) return emptyList()
-    val nonBoilerplate = pureText.filterNot { ch ->
-        val lower = channelNameFormatter(ch.name ?: "").lowercase()
-        NON_CHAT_CHANNEL_KEYWORDS.any { lower.contains(it) }
+    val candidates = guildChannels.filter { ch ->
+        ch.type == 0 && !isQQAnnouncementOrNonChatChannel(ch, channelNameFormatter)
     }
-    val candidates = nonBoilerplate.ifEmpty { pureText }
 
     fun activityOf(ch: Channel): Long = listOfNotNull(recentIds[ch.id], ch.lastMessageId())
         .mapNotNull { it.toLongOrNull() }
@@ -458,7 +492,7 @@ fun buildQQConversationList(
     guilds: List<Guild>,
     allChannels: Map<String, Channel>,
     channelBadges: Map<String, ChannelBadge>,
-    guildBadges: Map<String, GuildBadge>,
+    @Suppress("UNUSED_PARAMETER") guildBadges: Map<String, GuildBadge>,
     recentIds: Map<String, String>,
     mutedChannelIds: Set<String>,
     mutedGuildIds: Set<String>,
@@ -529,6 +563,7 @@ fun buildQQConversationList(
                     isPinned = isPinned,
                     isUnread = isUnread,
                     unreadCount = chatUnreadCount,
+                    unreadEstimated = badge?.estimated == true,
                     mentionCount = mentionCount,
                     isMuted = isMuted
                 )
@@ -559,6 +594,7 @@ fun buildQQConversationList(
                     isPinned = isPinned,
                     isUnread = isUnread,
                     unreadCount = chatUnreadCount,
+                    unreadEstimated = badge?.estimated == true,
                     mentionCount = mentionCount,
                     isMuted = isMuted
                 )
@@ -576,7 +612,6 @@ fun buildQQConversationList(
         val guildChannels = channelsByGuild[guild.id].orEmpty().filter { ch -> channelViewableFilter(guild, ch) }
         val isMuted = guild.id in mutedGuildIds
         val isPinned = key in localPinnedKeys
-        val gBadge = guildBadges[guild.id]
 
         var latestChannel: Channel? = null
         var latestSnowflakeNum = 0L
@@ -584,8 +619,10 @@ fun buildQQConversationList(
         var chatUnreadMessageSum = 0
         var chatMentionSum = 0
         var anyChatChannelUnread = false
+        var chatUnreadEstimated = false
 
         for (ch in guildChannels) {
+            if (isQQAnnouncementOrNonChatChannel(ch, channelNameFormatter)) continue
             val sn = listOfNotNull(recentIds[ch.id], ch.lastMessageId())
                 .mapNotNull { it.toLongOrNull() }
                 .maxOrNull() ?: 0L
@@ -593,7 +630,6 @@ fun buildQQConversationList(
                 latestSnowflakeNum = sn
                 latestChannel = ch
             }
-            if (isQQAnnouncementOrNonChatChannel(ch, channelNameFormatter)) continue
             val cb = channelBadges[ch.id]
             val chMuted = ch.id in mutedChannelIds
             if (cb != null && (cb.unread || cb.unreadCount > 0 || cb.mentions > 0)) {
@@ -601,12 +637,13 @@ fun buildQQConversationList(
                 if (!chMuted) {
                     unreadChannels++
                     chatUnreadMessageSum += cb.unreadCount
+                    if (cb.estimated || cb.unreadCount == 0) chatUnreadEstimated = true
                     chatMentionSum += cb.mentions
                 }
             }
         }
         val effectiveMentions = chatMentionSum
-        val isUnread = anyChatChannelUnread || (gBadge?.unread == true && guildChannels.isEmpty())
+        val isUnread = anyChatChannelUnread
         val activityMs = if (latestSnowflakeNum > 0L) {
             snowflakeToEpochMillis(latestSnowflakeNum.toString())
         } else {
@@ -675,6 +712,7 @@ fun buildQQConversationList(
                     isPinned = chPinned,
                     isUnread = chUnread,
                     unreadCount = chUnreadCount,
+                    unreadEstimated = cb?.estimated == true,
                     mentionCount = chMentions,
                     isMuted = chMuted
                 )
@@ -697,6 +735,7 @@ fun buildQQConversationList(
                 isPinned = isPinned,
                 isUnread = isUnread,
                 unreadCount = chatUnreadMessageSum,
+                unreadEstimated = chatUnreadEstimated,
                 mentionCount = effectiveMentions,
                 isMuted = isMuted
             )
