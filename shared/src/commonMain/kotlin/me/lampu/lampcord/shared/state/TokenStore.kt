@@ -223,8 +223,12 @@ class TokenStore(
         val cleanToken = token?.trim().orEmpty()
         return platformSynchronized(lock) {
             val idx = accounts.indexOfFirst { acc ->
-                (!userId.isNullOrBlank() && acc.user.id == userId) ||
-                    (cleanToken.isNotEmpty() && acc.token == cleanToken)
+                // A late rejection for a rotated token must not erase the replacement.
+                if (cleanToken.isNotEmpty()) {
+                    acc.token == cleanToken && (userId.isNullOrBlank() || acc.user.id == userId)
+                } else {
+                    !userId.isNullOrBlank() && acc.user.id == userId
+                }
             }
             if (idx == -1) return@platformSynchronized null
             val updated = accounts[idx].copy(

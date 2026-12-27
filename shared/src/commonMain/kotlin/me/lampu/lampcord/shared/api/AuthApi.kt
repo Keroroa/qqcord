@@ -350,7 +350,8 @@ class AuthApi(
             }
             when {
                 response.status.isSuccess() -> TokenVerifyResult.Success(response.body())
-                response.status.value == 401 || response.status.value == 403 -> TokenVerifyResult.InvalidToken
+                response.status.value == 401 -> TokenVerifyResult.InvalidToken
+                response.status.value == 403 -> TokenVerifyResult.NetworkError("Discord 拒绝了账号验证请求（HTTP 403），请检查网络或账号访问权限")
                 response.status.value == 429 -> TokenVerifyResult.RateLimited
                 else -> TokenVerifyResult.NetworkError("服务返回异常状态（HTTP ${response.status.value}）")
             }
@@ -451,8 +452,9 @@ class AuthApi(
 
     suspend fun getGatewayUrl(): String? {
         return try {
+            // Gateway discovery is public. It must not send credentials or invalidate a session.
             val response = rest.httpClient.get("${rest.apiBase}/gateway") {
-                standardHeaders(rest)
+                standardHeaders(rest, authenticated = false)
             }
             if (response.status.isSuccess()) {
                 val body = response.body<JsonObject>()

@@ -102,8 +102,16 @@ class RestClient(
         val isMobile = platform == "android" || platform == "ios"
 
         val properties = buildJsonObject {
-            put("os", if (platform == "macos") "Mac OS X" else platform.replaceFirstChar { it.uppercase() })
-            put("browser", if (isMobile) "Discord Android" else "Discord Client")
+            put("os", when (platform) {
+                "ios" -> "iOS"
+                "macos" -> "Mac OS X"
+                else -> platform.replaceFirstChar { it.uppercase() }
+            })
+            put("browser", when (platform) {
+                "ios" -> "Discord iOS"
+                "android" -> "Discord Android"
+                else -> "Discord Client"
+            })
             put("device", getDeviceName())
             put("system_locale", "en-US")
             put("has_client_mods", false)
@@ -141,7 +149,7 @@ data class DiscordApiError(val code: Int? = null, val message: String? = null)
 fun RestClient.discordError(body: String): DiscordApiError? =
     runCatching { json.decodeFromString<DiscordApiError>(body) }.getOrNull()
 
-fun HttpRequestBuilder.standardHeaders(rest: RestClient) {
+fun HttpRequestBuilder.standardHeaders(rest: RestClient, authenticated: Boolean = true) {
     val platform = getPlatformName()
     val isMobile = platform == "android" || platform == "ios"
 
@@ -161,7 +169,7 @@ fun HttpRequestBuilder.standardHeaders(rest: RestClient) {
     header("X-Discord-Locale", "en-US")
     val boundEpoch = rest.sessionEpoch
     val boundToken = rest.token
-    if (boundToken != null) {
+    if (authenticated && boundToken != null) {
         header(HttpHeaders.Authorization, boundToken)
         attributes.put(SessionEpochAttrKey, boundEpoch)
     }
@@ -182,7 +190,7 @@ fun HttpRequestBuilder.loginHeaders(rest: RestClient, fingerprint: String? = nul
     header("X-Discord-Locale", "en-US")
     header("X-Discord-Timezone", TimeZone.currentSystemDefault().id)
     header("X-Installation-Id", installationId())
-    fingerprint?.let { header("X-Fingerprint", it) }
+    fingerprint?.takeIf { it.isNotBlank() }?.let { header("X-Fingerprint", it) }
     header("Origin", "https://discord.com")
     header("Referer", "https://discord.com/login")
 }

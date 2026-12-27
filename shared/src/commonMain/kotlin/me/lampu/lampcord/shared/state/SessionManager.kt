@@ -8,6 +8,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.lampu.lampcord.shared.api.AuthApi
@@ -181,9 +182,10 @@ class SessionManager(
                     }
 
                     if (payload.op == -1 && payload.t == "AUTH_FAILED") {
-                        handleAuthExpired(
+                        checkAuthRejection(
                             failedToken = payload.authToken?.trim().orEmpty(),
-                            failedEpoch = payload.sessionEpoch
+                            failedEpoch = payload.sessionEpoch,
+                            gatewayRejected = true
                         )
                     } else {
                         // Run event handling on Main (same thread as teardownSessionInternal/clearAllStores)
@@ -219,11 +221,15 @@ class SessionManager(
         }
 
         scope.launch {
-            authApi.rest.unauthorizedEvents.collect { event ->
-                handleAuthExpired(
-                    failedToken = event.token,
-                    failedEpoch = event.sessionEpoch
-                )
+            // Coalesce bursts from parallel startup requests. Only one REST check runs at a time.
+            var checkedEpoch = -1L
+            var lastCheck = kotlin.time.TimeSource.Monotonic.markNow()
+            authApi.rest.unauthorizedEvents.conflate().collect { event ->
+                if (event.sessionEpoch == checkedEpoch && lastCheck.elapsedNow().inWholeSeconds < 10) return@collect
+                if (!isCurrentSession(event.token, event.sessionEpoch)) return@collect
+                checkedEpoch = event.sessionEpoch
+                lastCheck = kotlin.time.TimeSource.Monotonic.markNow()
+                checkAuthRejection(event.token, event.sessionEpoch, gatewayRejected = false)
             }
         }
 
@@ -294,6 +300,36 @@ class SessionManager(
             }
         }
         return false
+    }
+
+    private fun isCurrentSession(token: String, epoch: Long): Boolean =
+        platformSynchronized(sessionLock) { token.isNotBlank() && epoch == activeEpoch && token == activeToken }
+
+    private suspend fun checkAuthRejection(failedToken: String, failedEpoch: Long, gatewayRejected: Boolean) {
+        val decision = checkSessionRejection(
+            gatewayRejected = gatewayRejected,
+            isCurrent = { isCurrentSession(failedToken, failedEpoch) && (!gatewayRejected || !gatewayManager.isLive) },
+            verify = { authApi.verifyToken(failedToken) }
+        )
+        val source = if (gatewayRejected) "gateway 4004" else "REST 401"
+        Logging.w("SessionManager", "$source, epoch=$failedEpoch, decision=$decision")
+        when (decision) {
+            SessionAuthDecision.KEEP -> Unit
+            SessionAuthDecision.EXPIRE -> handleAuthExpired(failedToken, failedEpoch)
+            SessionAuthDecision.STOP_GATEWAY -> {
+                // Do not scrub a saved account unless Discord rejected its identity check.
+                val fallback = platformSynchronized(sessionLock) {
+                    rollbackToken?.takeIf { it.isNotBlank() && it != failedToken && !isRollbackAttempt }
+                }
+                val notice = "Discord 拒绝了实时连接（4004），已保留账号。请检查网络后点击账号重试。"
+                if (fallback != null) {
+                    performRollback(fallback, notice)
+                } else {
+                    disconnect()
+                    postNotice(notice)
+                }
+            }
+        }
     }
 
     private fun handleAuthExpired(failedToken: String, failedEpoch: Long) {

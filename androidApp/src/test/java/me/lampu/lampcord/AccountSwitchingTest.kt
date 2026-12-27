@@ -1,6 +1,12 @@
 package me.lampu.lampcord
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import me.lampu.lampcord.shared.api.TokenVerifyResult
+import me.lampu.lampcord.shared.gateway.GatewayCloseAction
+import me.lampu.lampcord.shared.gateway.gatewayCloseAction
+import me.lampu.lampcord.shared.state.SessionAuthDecision
+import me.lampu.lampcord.shared.state.checkSessionRejection
 import me.lampu.lampcord.shared.api.UnauthorizedEvent
 import me.lampu.lampcord.shared.model.GatewayPayload
 import me.lampu.lampcord.shared.model.Message
@@ -28,6 +34,60 @@ class AccountSwitchingTest {
 
     private fun user(id: String, name: String, display: String = name): User =
         User(id = id, username = name, global_name = display)
+
+    @Test
+    fun unauthenticatedSocketReidentifiesWithoutExpiringAccount() {
+        assertEquals(GatewayCloseAction.REIDENTIFY, gatewayCloseAction(4003))
+        assertEquals(GatewayCloseAction.REIDENTIFY, gatewayCloseAction(4009))
+        assertEquals(GatewayCloseAction.RESUME, gatewayCloseAction(null))
+        assertEquals(GatewayCloseAction.AUTH_REJECTED, gatewayCloseAction(4004))
+    }
+
+    @Test
+    fun isolatedRestRejectionNeedsIdentityConfirmation() = runBlocking {
+        for (result in listOf(
+            TokenVerifyResult.Success(user("u1", "alice")),
+            TokenVerifyResult.NetworkError("timeout"),
+            TokenVerifyResult.NetworkError("HTTP 403"),
+            TokenVerifyResult.RateLimited
+        )) {
+            assertEquals(SessionAuthDecision.KEEP, checkSessionRejection(false, { true }) { result })
+            assertEquals(SessionAuthDecision.STOP_GATEWAY, checkSessionRejection(true, { true }) { result })
+        }
+        for (gateway in listOf(false, true)) {
+            assertEquals(SessionAuthDecision.EXPIRE, checkSessionRejection(gateway, { true }) {
+                TokenVerifyResult.InvalidToken
+            })
+        }
+    }
+
+    @Test
+    fun staleRequestAndSwitchDuringVerificationCannotExpireNewSession() = runBlocking {
+        assertEquals(SessionAuthDecision.KEEP, checkSessionRejection(false, { false }) {
+            error("must not verify stale credentials")
+        })
+        var epoch = 1
+        assertEquals(SessionAuthDecision.KEEP, checkSessionRejection(true, { epoch == 1 }) {
+            epoch = 2
+            TokenVerifyResult.InvalidToken
+        })
+    }
+
+    @Test
+    fun expiredOldTokenCannotWipeNewLoginForSameUser() {
+        var saved = "[]"
+        val store = TokenStore(testJson, { saved }, { saved = it }, { 100L })
+        val alice = user("u1", "alice")
+        store.addAccount("old", alice)
+        store.addAccount("new", alice)
+        assertNull(store.markAccountExpired(token = "old", userId = "u1"))
+        assertNull(store.markAccountExpired(token = "new", userId = "u2"))
+        assertEquals("new", store.findByUserId("u1")?.token)
+        assertEquals(AccountStatus.VALID, store.findByUserId("u1")?.status)
+        assertTrue(store.markAccountExpired(token = "new", userId = "u1")!!.isExpired)
+        store.addAccount("fresh", alice)
+        assertEquals(AccountStatus.VALID, store.findByUserId("u1")?.status)
+    }
 
     @Test
     fun legacyMigrationAndCorruptEntryTolerance() {

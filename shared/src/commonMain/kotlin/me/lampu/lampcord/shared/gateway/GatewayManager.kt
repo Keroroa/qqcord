@@ -96,9 +96,14 @@ private const val SUBSCRIPTION_FRAME_LIMIT = 15_360
 
 private const val MAX_SUBSCRIBED_CHANNELS = 5
 
-private fun closeCodeEndsSession(code: Int): Boolean =
-    code == 4003 || code == 4004 || code == 4005 || code == 4007 ||
-        code == 4009 || (code in 4010..4014)
+enum class GatewayCloseAction { RESUME, REIDENTIFY, AUTH_REJECTED }
+
+fun gatewayCloseAction(code: Int?): GatewayCloseAction = when (code ?: 0) {
+    4004 -> GatewayCloseAction.AUTH_REJECTED
+    // 4003 invalidates the connection, not the saved login.
+    4003, 4005, 4007, 4009, in 4010..4014 -> GatewayCloseAction.REIDENTIFY
+    else -> GatewayCloseAction.RESUME
+}
 
 private fun buildSubscriptionFrames(guilds: List<Pair<String, kotlinx.serialization.json.JsonObject>>): List<kotlinx.serialization.json.JsonObject> {
     val out = mutableListOf<kotlinx.serialization.json.JsonObject>()
@@ -214,6 +219,7 @@ class GatewayManager(
                 return@platformSynchronized -1L
             }
             if (connectionToken != token || activeSessionEpoch != sessionEpoch) {
+                reconnectAttempt = 0
                 clearSession()
                 connectionToken = token
             }
@@ -269,7 +275,6 @@ class GatewayManager(
                             Logging.i("Gateway", "WebSocket connected: $url")
                             connected = true
                             session = this
-                            reconnectAttempt = 0
                             authenticated = false
                             awaitingHeartbeatAck = false
                             sendTimes.clear()
@@ -293,22 +298,7 @@ class GatewayManager(
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: ClosedReceiveChannelException) {
-                                    Logging.w("Gateway", "WebSocket terminated unexpectedly", e)
-                                    val reason = withTimeoutOrNull(2.seconds) { closeReason.await() }
-                                    if (connId == activeConnectionId) {
-                                        handleClose(reason?.code?.toInt())
-                                        when (reason?.code?.toInt()) {
-                                            4003, 4004 -> {
-                                                _events.emit(
-                                                    GatewayPayload(op = -1, t = "AUTH_FAILED").also {
-                                                        it.authToken = token
-                                                        it.sessionEpoch = sessionEpoch
-                                                    }
-                                                )
-                                                disconnect("auth failed ${reason.code}")
-                                            }
-                                        }
-                                    }
+                                    // Inspect the close reason once below, including on Darwin.
                                     break
                                 } catch (e: Exception) {
                                     Logging.e("Gateway", "Error in WebSocket loop", e)
@@ -320,9 +310,25 @@ class GatewayManager(
                                 withTimeoutOrNull(1.seconds) { closeReason.await() }
                             }
                             if (connId == activeConnectionId) {
-                                handleClose(reason?.code?.toInt())
+                                val action = gatewayCloseAction(reason?.code?.toInt())
+                                Logging.w("Gateway", "WebSocket closed: code=${reason?.code}, action=$action")
+                                if (action != GatewayCloseAction.RESUME) clearSession()
+                                if (action == GatewayCloseAction.AUTH_REJECTED) {
+                                    // Do not automatically retry a rejected IDENTIFY or stop a newer socket.
+                                    val rejected = me.lampu.lampcord.shared.utils.platformSynchronized(connectionLock) {
+                                        if (connId != activeConnectionId) return@platformSynchronized false
+                                        connectionToken = null
+                                        destroyLocked()
+                                        true
+                                    }
+                                    if (rejected) {
+                                        _events.tryEmit(GatewayPayload(op = -1, t = "AUTH_FAILED").also {
+                                            it.authToken = token
+                                            it.sessionEpoch = sessionEpoch
+                                        })
+                                    }
+                                }
                             }
-                            Logging.w("Gateway", "WebSocket closed: code=${reason?.code} reason=${reason?.message}")
                         }
                         break
                     } catch (e: CancellationException) {
@@ -358,7 +364,7 @@ class GatewayManager(
                                 reconnectAttempt = 0
                             }
                             if (connId == activeConnectionId) {
-                                connect(token, sessionEpoch)
+                                reconnectIfCurrent(connId, token, sessionEpoch, "connection closed")
                             }
                         }
                     }
@@ -373,13 +379,6 @@ class GatewayManager(
             } else {
                 launched.cancel()
             }
-        }
-    }
-
-    private fun handleClose(code: Int?) {
-        if (code != null && closeCodeEndsSession(code)) {
-            Logging.w("Gateway", "Close code $code ends the session; identifying fresh next time")
-            clearSession()
         }
     }
 
@@ -510,9 +509,11 @@ class GatewayManager(
                     it.longOrNull ?: it.doubleOrNull?.toLong()
                 } ?: 41250
                 qosState.handleActiveStateChange(Qos.forForeground(AppVisibilityStore.isVisibleNow))
+                // Queue IDENTIFY/RESUME before any timer can emit a heartbeat on the new socket.
+                beginSession(token)
+                if (connId != activeConnectionId) return
                 startForegroundWatcher()
                 startHeartbeat(heartbeatInterval)
-                beginSession(token)
             }
             OP_DISPATCH -> {
                 when (payload.t) {
@@ -618,8 +619,9 @@ class GatewayManager(
     }
 
     fun sendExpeditedHeartbeat() {
+        val connId = activeConnectionId
         scope.launch {
-            sendHeartbeat()
+            if (connId == activeConnectionId && authenticated) sendHeartbeat()
         }
     }
 
@@ -644,6 +646,7 @@ class GatewayManager(
     }
 
     private fun markAuthenticated() {
+        reconnectAttempt = 0
         authenticated = true
         queueChannel.trySend(Unit)
     }
