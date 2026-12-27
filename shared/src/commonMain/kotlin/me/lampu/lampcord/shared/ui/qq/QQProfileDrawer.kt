@@ -298,23 +298,25 @@ fun QQProfileDrawerContent(
                                 onOpenAiTranslateSettings()
                             }
                         )
-                        HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
-                        QQDrawerMenuItem(
-                            icon = Icons.Rounded.Public(),
-                            title = "内置 Clash 节点加速",
-                            subtitle = when {
-                                clashStore.isEnabled && clashStore.selectedNode.isNotBlank() -> {
-                                    val ms = clashStore.activeNodeDelayMs?.takeIf { it > 0 }?.let { " · ${it}ms" } ?: ""
-                                    "已加速 · ${clashStore.selectedNode}$ms"
+                        if (clashStore.isSupported) {
+                            HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                            QQDrawerMenuItem(
+                                icon = Icons.Rounded.Public(),
+                                title = "内置 Clash 节点加速",
+                                subtitle = when {
+                                    clashStore.isEnabled && clashStore.selectedNode.isNotBlank() -> {
+                                        val ms = clashStore.activeNodeDelayMs?.takeIf { it > 0 }?.let { " · ${it}ms" } ?: ""
+                                        "已加速 · ${clashStore.selectedNode}$ms"
+                                    }
+                                    clashStore.nodes.isNotEmpty() -> "未开启 · 已导入 ${clashStore.nodes.size} 个节点"
+                                    else -> "未开启 · 点击导入订阅链接"
+                                },
+                                onClick = {
+                                    onCloseDrawer()
+                                    onOpenClashAccelerator()
                                 }
-                                clashStore.nodes.isNotEmpty() -> "未开启 · 已导入 ${clashStore.nodes.size} 个节点"
-                                else -> "未开启 · 点击导入订阅链接"
-                            },
-                            onClick = {
-                                onCloseDrawer()
-                                onOpenClashAccelerator()
-                            }
-                        )
+                            )
+                        }
                         HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
                         QQDrawerMenuItem(
                             icon = Icons.Rounded.AutoAwesome(),

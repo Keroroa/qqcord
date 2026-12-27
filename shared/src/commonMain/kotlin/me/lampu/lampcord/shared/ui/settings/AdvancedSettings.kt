@@ -91,30 +91,32 @@ fun AdvancedSettingsContent(
             )
         )
 
-        Material3SettingsGroup(
-            title = "内置 Clash 节点加速",
-            items = listOf(
-                switchSettingsItem(
-                    title = "开启内置节点加速",
-                    description = if (clashStore.selectedNode.isNotBlank()) {
-                        "当前节点：${clashStore.selectedNode}"
-                    } else {
-                        "导入 Clash 订阅链接后可直接加速 Discord 连接，无需系统 VPN"
-                    },
-                    checked = clashStore.isEnabled,
-                    onCheckedChange = { clashStore.setAcceleratorEnabled(it) }
-                ),
-                navigationSettingsItem(
-                    icon = { me.lampu.lampcord.shared.ui.icons.Icons.Rounded.Public() },
-                    title = "导入订阅与切换节点",
-                    description = if (clashStore.nodes.isNotEmpty()) "已导入 ${clashStore.nodes.size} 个节点" else "点击填写订阅链接",
-                    onClick = {
-                        if (onOpenClashAccelerator != null) onOpenClashAccelerator()
-                        else showInlineClash = true
-                    }
+        if (clashStore.isSupported) {
+            Material3SettingsGroup(
+                title = "内置 Clash 节点加速",
+                items = listOf(
+                    switchSettingsItem(
+                        title = "开启内置节点加速",
+                        description = if (clashStore.selectedNode.isNotBlank()) {
+                            "当前节点：${clashStore.selectedNode}"
+                        } else {
+                            "导入 Clash 订阅链接后可直接加速 Discord 连接，无需系统 VPN"
+                        },
+                        checked = clashStore.isEnabled,
+                        onCheckedChange = { clashStore.setAcceleratorEnabled(it) }
+                    ),
+                    navigationSettingsItem(
+                        icon = { me.lampu.lampcord.shared.ui.icons.Icons.Rounded.Public() },
+                        title = "导入订阅与切换节点",
+                        description = if (clashStore.nodes.isNotEmpty()) "已导入 ${clashStore.nodes.size} 个节点" else "点击填写订阅链接",
+                        onClick = {
+                            if (onOpenClashAccelerator != null) onOpenClashAccelerator()
+                            else showInlineClash = true
+                        }
+                    )
                 )
             )
-        )
+        }
 
         var proxyUrlText by remember { mutableStateOf(settingsStore.httpProxyUrl) }
 

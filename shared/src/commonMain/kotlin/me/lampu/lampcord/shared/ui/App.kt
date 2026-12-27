@@ -80,6 +80,7 @@ fun App(onExitApp: () -> Unit = {}) {
                     PendingInviteHost()
                     CaptchaHost()
                     OAuthConsentHost()
+                    me.lampu.lampcord.shared.utils.InAppToastOverlay()
                 }
             }
         }

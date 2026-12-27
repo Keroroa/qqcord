@@ -110,6 +110,7 @@ actual fun getInternalFilePath(name: String): String = internalFile(name)
 
 actual fun showToast(text: String) {
     Logging.d("ui", text)
+    InAppToastBus.show(text)
 }
 
 actual fun restartApp() {

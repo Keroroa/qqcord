@@ -522,13 +522,40 @@ private fun QQAccountRowCard(
                     }
                 }
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = if (expired) "$usernameText · 点击重新登录" else usernameText,
-                    fontSize = 12.sp,
-                    color = if (expired) palette.unreadBadgeRed.copy(alpha = 0.85f) else palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                val snap = remember(account.user.id) { QQAccountSnapshotStore.get(account.user.id) }
+                val subLine = when {
+                    expired -> "$usernameText · 点击重新登录"
+                    !isActive && snap != null && !snap.lastChannelLabel.isNullOrBlank() ->
+                        "$usernameText · 上次：${snap.lastChannelLabel}"
+                    else -> usernameText
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = subLine,
+                        fontSize = 12.sp,
+                        color = if (expired) palette.unreadBadgeRed.copy(alpha = 0.85f) else palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!isActive && !expired && snap != null && snap.unreadCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = palette.unreadBadgeRed.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = if (snap.unreadCount > 99) "99+ 未读" else "${snap.unreadCount} 未读",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.unreadBadgeRed,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.width(8.dp))

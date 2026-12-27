@@ -31,7 +31,8 @@ class IosMessageNotifier(
     private val notificationStore: NotificationStore
 ) : MessageNotifier {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var presentJob = SupervisorJob()
+    private var scope = CoroutineScope(presentJob + Dispatchers.Main)
 
     private val deliveredByChannel = mutableMapOf<String, MutableSet<String>>()
 
@@ -46,24 +47,33 @@ class IosMessageNotifier(
             notificationStore.show(data)
             return
         }
-        scope.launch { present(data) }
+        val expectedAccountId = Settings.shared.activeAccountScopeId?.takeIf { it.isNotBlank() } ?: return
+        scope.launch { present(data, expectedAccountId) }
     }
 
     override fun dismissChannelNotifications(channelId: String) {
-        deliveredByChannel.remove(channelId)
-        UNUserNotificationCenter.currentNotificationCenter().removeAllDeliveredNotifications()
+        val ids = deliveredByChannel.remove(channelId)?.toList().orEmpty()
+        if (ids.isNotEmpty()) {
+            UNUserNotificationCenter.currentNotificationCenter().removeDeliveredNotificationsWithIdentifiers(ids)
+        }
         notificationStore.dismissChannel(channelId)
     }
 
     override fun dismissAllNotifications() {
+        presentJob.cancel()
+        presentJob = SupervisorJob()
+        scope = CoroutineScope(presentJob + Dispatchers.Main)
         deliveredByChannel.clear()
         UNUserNotificationCenter.currentNotificationCenter().removeAllDeliveredNotifications()
         notificationStore.dismissAll()
     }
 
-    private suspend fun present(data: IncomingNotificationData) = withContext(Dispatchers.Main) {
+    private suspend fun present(data: IncomingNotificationData, expectedAccountId: String) = withContext(Dispatchers.Main) {
         if (!Settings.shared.notificationsEnabled) return@withContext
+        if (Settings.shared.activeAccountScopeId != expectedAccountId) return@withContext
         if (!ensurePermission()) return@withContext
+        // Re-verify active account after async permission prompt so an old-account notification never posts under a new account
+        if (Settings.shared.activeAccountScopeId != expectedAccountId) return@withContext
 
         val channelId = data.message.channel_id
         val conversation = if (data.isDm) {
@@ -80,6 +90,7 @@ class IosMessageNotifier(
                 mapOf(
                     "channel_id" to channelId,
                     "guild_id" to (data.message.guild_id ?: ""),
+                    "account_id" to expectedAccountId,
                 )
             )
             if (Settings.shared.notificationSound) {

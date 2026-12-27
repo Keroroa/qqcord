@@ -25,9 +25,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -101,6 +103,18 @@ data class ChannelTranslationContext(
 data class DeepTranslationResult(
     val translation: String,
     val note: String? = null,
+)
+
+data class ChatSummaryBullet(
+    val category: String,
+    val summary: String,
+    val messageId: String? = null,
+)
+
+data class SmartReplyCandidate(
+    val tone: String,
+    val reply: String,
+    val zhMeaning: String,
 )
 
 data class ExtractedGlossaryEntry(
@@ -406,6 +420,8 @@ object AiTranslationService {
                     Result.success(models)
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(IllegalStateException("获取模型列表失败: ${e.message ?: "请检查网络或 Base URL"}"))
         }
@@ -828,6 +844,8 @@ object AiTranslationService {
                     unmaskDiscordTokens(translated, masked.placeholders)
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(IllegalStateException("免费翻译网络失败（可开启内置 Clash 加速）: ${e.message ?: "超时"}"))
         }
@@ -1216,11 +1234,211 @@ object AiTranslationService {
             } else {
                 parseCompletionResponse(bodyText)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: TranslationRateLimitedException) {
             Result.failure(e)
         } catch (e: Exception) {
             Result.failure(IllegalStateException("网络请求失败: ${e.message ?: "请检查网络或 Base URL"}"))
         }
+    }
+
+    /**
+     * Summarizes recent / unread channel messages into 3-5 concise bullets with exact message IDs
+     * so the user can jump directly to any key message.
+     */
+    suspend fun summarizeMessages(
+        messages: List<Triple<String, String, String>>,
+        currentUserName: String? = null,
+        channelContext: ChannelTranslationContext? = null,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        targetLang: String = "简体中文",
+        disableThinking: Boolean = true,
+    ): Result<List<ChatSummaryBullet>> {
+        val cleanKey = apiKey.trim()
+        val cleanModel = model.trim()
+        if (cleanKey.isBlank() && !isLocalEndpoint(baseUrl)) {
+            return Result.failure(IllegalStateException("AI 速览需要先在「AI 自动翻译」设置中填写 API Key"))
+        }
+        if (cleanModel.isBlank()) {
+            return Result.failure(IllegalStateException("请先在「AI 自动翻译」设置中填写模型名称"))
+        }
+        val cleaned = messages
+            .map { (id, author, body) ->
+                val safeAuthor = author.replace('\n', ' ').replace('\r', ' ').trim().take(40).ifBlank { "成员" }
+                Triple(id, safeAuthor, DISCORD_PROTECTED_REGEX.replace(body, " ").replace('\n', ' ').replace('\r', ' ').trim())
+            }
+            .filter { it.third.isNotEmpty() }
+            .takeLast(45)
+        if (cleaned.isEmpty()) {
+            return Result.failure(IllegalStateException("当前没有可供总结的文字消息"))
+        }
+
+        val indexToId = mutableMapOf<Int, String>()
+        val transcript = buildString {
+            var totalChars = 0
+            cleaned.forEachIndexed { idx, (id, author, body) ->
+                val num = idx + 1
+                val clipped = body.take(140)
+                if (totalChars + clipped.length > 4200) return@forEachIndexed
+                indexToId[num] = id
+                append("[$num] $author: $clipped\n")
+                totalChars += clipped.length
+            }
+        }
+        val meNote = currentUserName?.trim()?.takeIf { it.isNotEmpty() }?.let { "\n当前用户昵称：$it（若有人提及或需要该用户行动请优先标注为“提及你”）" }.orEmpty()
+        val ctxNote = channelContext?.summaryLine()?.let { "\n频道背景：$it" }.orEmpty()
+        val systemPrompt = "你是高效的 Discord 爬楼摘要助手。请将以下按时间顺序排列的聊天记录总结为 3 到 5 条高信息密度的${targetLang}要点。" +
+            "每条要点必须带简短分类标签（如：提及你、核心结论、重要信息、待办）以及最对应的原消息序号 idx（整数，取自输入中的 [序号]）。" +
+            "严格只返回纯 JSON 数组（不要 Markdown 代码块或任何解释），格式如下：" +
+            """[{"category":"核心结论","summary":"不超过45字的中文总结","idx":12}]""" +
+            meNote + ctxNote
+
+        val endpoint = resolveChatCompletionsUrl(baseUrl)
+        return sendChatCompletion(
+            endpoint = endpoint,
+            apiKey = cleanKey,
+            model = cleanModel,
+            systemPrompt = systemPrompt,
+            text = transcript,
+            temperature = 0.25,
+            disableThinking = disableThinking
+        ).mapCatching { raw ->
+            val parsed = parseChatSummaryJson(raw, indexToId)
+            if (parsed.isEmpty()) throw IllegalStateException("AI 速览返回格式异常，请重试")
+            parsed
+        }
+    }
+
+    private fun stripCodeFences(raw: String): String {
+        val t = raw.trim()
+        if (!t.startsWith("```")) return t
+        val firstNl = t.indexOf('\n')
+        val withoutStart = if (firstNl >= 0) t.substring(firstNl + 1) else t.removePrefix("```")
+        return withoutStart.trim().removeSuffix("```").trim()
+    }
+
+    fun parseChatSummaryJson(
+        raw: String,
+        indexToMessageId: Map<Int, String>
+    ): List<ChatSummaryBullet> {
+        val cleaned = stripCodeFences(raw)
+        val start = cleaned.indexOf('[')
+        val end = cleaned.lastIndexOf(']')
+        if (start >= 0 && end > start) {
+            val arrText = cleaned.substring(start, end + 1)
+            val arr = runCatching { json.parseToJsonElement(arrText) as? JsonArray }.getOrNull()
+            if (arr != null) {
+                val items = arr.mapNotNull { elem ->
+                    val obj = elem as? JsonObject ?: return@mapNotNull null
+                    val summary = (obj["summary"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?: (obj["text"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?: return@mapNotNull null
+                    if (summary.isBlank()) return@mapNotNull null
+                    val cat = (obj["category"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "要点" }
+                    val idx = (obj["idx"] as? JsonPrimitive)?.contentOrNull?.trim()?.toIntOrNull()
+                    ChatSummaryBullet(
+                        category = cat.take(10),
+                        summary = summary,
+                        messageId = idx?.let { indexToMessageId[it] }
+                    )
+                }
+                if (items.isNotEmpty()) return items.take(6)
+            }
+        }
+        // Fallback: parse plain bullet lines if model ignored JSON format
+        return cleaned.lines()
+            .map { it.trim().removePrefix("-").removePrefix("*").removePrefix("•").trim() }
+            .filter { it.length >= 4 }
+            .take(5)
+            .map { ChatSummaryBullet(category = "要点", summary = it, messageId = null) }
+    }
+
+    /**
+     * Generates 3 distinct bilingual smart-reply candidates for a target message so the user can
+     * inspect the Chinese meaning and 1-tap insert a natural foreign-language reply into ChatInputBar.
+     */
+    suspend fun generateSmartReplies(
+        targetMessage: String,
+        targetAuthor: String = "对方",
+        recentContextLines: List<String> = emptyList(),
+        replyLangCode: String = "AUTO",
+        channelContext: ChannelTranslationContext? = null,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        disableThinking: Boolean = true,
+    ): Result<List<SmartReplyCandidate>> {
+        val cleanKey = apiKey.trim()
+        val cleanModel = model.trim()
+        if (cleanKey.isBlank() && !isLocalEndpoint(baseUrl)) {
+            return Result.failure(IllegalStateException("AI 快捷回复需要先在「AI 自动翻译」设置中填写 API Key"))
+        }
+        if (cleanModel.isBlank()) {
+            return Result.failure(IllegalStateException("请先在「AI 自动翻译」设置中填写模型名称"))
+        }
+        val cleanMsg = targetMessage.trim()
+        if (cleanMsg.isBlank()) {
+            return Result.failure(IllegalStateException("该消息没有可回复的文本"))
+        }
+        val langRule = when (replyLangCode.uppercase()) {
+            "EN" -> "请用自然地道的英文（适合 Discord 聊天口语）编写 reply"
+            "JA", "JP" -> "请用自然地道的日语编写 reply"
+            "KO", "KR" -> "请用自然地道的韩语编写 reply"
+            else -> "请使用与原消息相同的语言编写 reply（若原消息为英文则用自然口语英文，日语则用日语，中文则用中文）"
+        }
+        val safeAuthor = targetAuthor.replace('\n', ' ').replace('\r', ' ').trim().take(40).ifBlank { "对方" }
+        val ctxBlock = buildString {
+            channelContext?.summaryLine()?.let { append("\n频道背景：$it") }
+            if (recentContextLines.isNotEmpty()) {
+                append("\n前文语境：\n")
+                recentContextLines.takeLast(3).forEach {
+                    append("- ${it.replace('\n', ' ').replace('\r', ' ').trim().take(90)}\n")
+                }
+            }
+        }
+        val systemPrompt = "你是 Discord 跨语言聊天回复助手。请针对「$safeAuthor」发来的消息，生成 3 条不同态度/角度的简短自然回复候选：" +
+            "第1条：友善赞同/顺畅接话；第2条：礼貌追问/补充讨论；第3条：简短致谢或委婉婉拒。" +
+            "$langRule；并在 zh 字段给出对应的简短中文意思（不超过25字）。" +
+            "严格只返回纯 JSON 数组（不要 Markdown 代码块或多余文字），格式：" +
+            """[{"tone":"赞同跟进","reply":"Sounds great, count me in!","zh":"听起来很棒，算我一个！"}]""" +
+            ctxBlock
+
+        val endpoint = resolveChatCompletionsUrl(baseUrl)
+        return sendChatCompletion(
+            endpoint = endpoint,
+            apiKey = cleanKey,
+            model = cleanModel,
+            systemPrompt = systemPrompt,
+            text = cleanMsg.take(600),
+            temperature = 0.55,
+            disableThinking = disableThinking
+        ).mapCatching { raw ->
+            val parsed = parseSmartRepliesJson(raw)
+            if (parsed.isEmpty()) throw IllegalStateException("AI 快捷回复返回格式异常，请重试")
+            parsed
+        }
+    }
+
+    fun parseSmartRepliesJson(raw: String): List<SmartReplyCandidate> {
+        val cleaned = stripCodeFences(raw)
+        val start = cleaned.indexOf('[')
+        val end = cleaned.lastIndexOf(']')
+        if (start < 0 || end <= start) return emptyList()
+        val arr = runCatching { json.parseToJsonElement(cleaned.substring(start, end + 1)) as? JsonArray }.getOrNull()
+            ?: return emptyList()
+        return arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val reply = (obj["reply"] as? JsonPrimitive)?.contentOrNull?.trim() ?: return@mapNotNull null
+            if (reply.isBlank()) return@mapNotNull null
+            val tone = (obj["tone"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "推荐回复" }
+            val zh = (obj["zh"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?: (obj["zhMeaning"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?: ""
+            SmartReplyCandidate(tone = tone.take(10), reply = reply, zhMeaning = zh)
+        }.take(3)
     }
 }
 
@@ -1706,6 +1924,47 @@ class AiTranslationStore(
                 apiKey = settingsStore.aiTranslateApiKey,
                 model = settingsStore.aiTranslateModel,
                 targetLang = targetLang,
+                disableThinking = settingsStore.aiTranslateDisableThinking
+            )
+        }
+    }
+
+    suspend fun summarizeChannelMessages(
+        messages: List<Triple<String, String, String>>,
+        currentUserName: String? = null,
+        channelContext: ChannelTranslationContext? = null,
+    ): Result<List<ChatSummaryBullet>> = withContext(Dispatchers.IO) {
+        val targetLang = settingsStore.aiTranslateTargetLang.ifBlank { "简体中文" }
+        semaphore.withPermit {
+            AiTranslationService.summarizeMessages(
+                messages = messages,
+                currentUserName = currentUserName,
+                channelContext = channelContext,
+                baseUrl = settingsStore.aiTranslateApiBaseUrl,
+                apiKey = settingsStore.aiTranslateApiKey,
+                model = settingsStore.aiTranslateModel,
+                targetLang = targetLang,
+                disableThinking = settingsStore.aiTranslateDisableThinking
+            )
+        }
+    }
+
+    suspend fun generateSmartRepliesForMessage(
+        targetMessage: String,
+        targetAuthor: String = "对方",
+        recentContextLines: List<String> = emptyList(),
+        channelContext: ChannelTranslationContext? = null,
+    ): Result<List<SmartReplyCandidate>> = withContext(Dispatchers.IO) {
+        semaphore.withPermit {
+            AiTranslationService.generateSmartReplies(
+                targetMessage = targetMessage,
+                targetAuthor = targetAuthor,
+                recentContextLines = recentContextLines,
+                replyLangCode = "AUTO",
+                channelContext = channelContext,
+                baseUrl = settingsStore.aiTranslateApiBaseUrl,
+                apiKey = settingsStore.aiTranslateApiKey,
+                model = settingsStore.aiTranslateModel,
                 disableThinking = settingsStore.aiTranslateDisableThinking
             )
         }

@@ -159,6 +159,8 @@ fun QQMessagesTab(
     var conversations by remember { mutableStateOf<List<QQConversationItem>>(emptyList()) }
     var lastRebuildAtMs by remember { mutableLongStateOf(0L) }
 
+    val draftSnapshot = messageStore.draftMessages.toMap()
+
     LaunchedEffect(
         privateChannels,
         guilds,
@@ -174,6 +176,7 @@ fun QQMessagesTab(
         dmPeerPresences,
         currentUser?.id,
         settingsStore.userSettings?.status,
+        draftSnapshot,
         refreshEpoch
     ) {
         if (conversations.isNotEmpty()) {
@@ -212,6 +215,7 @@ fun QQMessagesTab(
                 currentUserId = uid,
                 latestCachedMessage = { chId -> messageStore.cachedMessages(chId).firstOrNull() },
                 persistedPreviews = persistedPreviews,
+                draftMessages = draftSnapshot,
                 channelViewableFilter = { g, ch ->
                     val m = memberByGuild[g.id]
                     if (uid == null || m == null) true

@@ -222,6 +222,8 @@ fun ChatInputBar(
     aiTranslationStore: AiTranslationStore = koinInject(),
     pendingMentionInsert: Pair<String, String>? = null,
     onMentionInserted: () -> Unit = {},
+    pendingQuickReplyInsert: Pair<Long, String>? = null,
+    onQuickReplyInserted: () -> Unit = {},
     recentContextLines: List<String> = emptyList(),
     modifier: Modifier = Modifier,
     onHeightChanged: (Int) -> Unit = {}
@@ -248,6 +250,8 @@ fun ChatInputBar(
 
     var isFocused by remember { mutableStateOf(false) }
     var showFilePicker by remember { mutableStateOf(false) }
+    var showPhotoPicker by remember { mutableStateOf(false) }
+    var showIosAttachMenu by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val expressionSheetState = LocalCustomKeyboardSheetState.current
@@ -654,13 +658,17 @@ fun ChatInputBar(
         mentionRanges = emptyMap()
     }
 
-    LaunchedEffect(textFieldState, channel.id) {
+    LaunchedEffect(textFieldState, channel.id, currentUser?.id) {
+        val ownerId = currentUser?.id
         snapshotFlow { textFieldState.text.toString() }
             .collect { text ->
+                if (userStore.currentUser.value?.id != ownerId) return@collect
                 if (text.isEmpty()) {
                     messageStore.draftMessages.remove(channel.id)
+                    me.lampu.lampcord.shared.ui.qq.QQDraftPersistence.record(channel.id, null, ownerId)
                 } else {
                     messageStore.draftMessages[channel.id] = text
+                    me.lampu.lampcord.shared.ui.qq.QQDraftPersistence.record(channel.id, text, ownerId)
                 }
             }
     }
@@ -852,17 +860,37 @@ fun ChatInputBar(
 
     fun onAttachClick() {
         haptic.performIfEnabled(HapticFeedbackType.LongPress)
-        if (getPlatformName() == "android") {
-            if (navigationStore.isMediaPickerVisible) {
-                switchToSystemKeyboard()
-            } else {
-                expressionSheetState.collapse()
-                navigationStore.openMediaPicker()
-                keyboardController?.hide()
+        when (getPlatformName()) {
+            "android" -> {
+                if (navigationStore.isMediaPickerVisible) {
+                    switchToSystemKeyboard()
+                } else {
+                    expressionSheetState.collapse()
+                    navigationStore.openMediaPicker()
+                    keyboardController?.hide()
+                }
             }
-        } else {
-            showFilePicker = true
+            "ios" -> {
+                showIosAttachMenu = true
+            }
+            else -> {
+                showFilePicker = true
+            }
         }
+    }
+
+    LaunchedEffect(pendingQuickReplyInsert?.first) {
+        val req = pendingQuickReplyInsert ?: return@LaunchedEffect
+        if (canSend && req.second.isNotBlank()) {
+            val nextText = req.second
+            mentionRanges = emptyMap()
+            lastHandledText = nextText
+            lastHandledSelection = TextRange(nextText.length)
+            textFieldState.setTextAndPlaceCursorAtEnd(nextText)
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+        onQuickReplyInserted()
     }
 
     LaunchedEffect(pendingMentionInsert) {
@@ -1191,7 +1219,7 @@ fun ChatInputBar(
                             val voiceVisible = !settings.chatboxHideVoiceButton &&
                                 messageStore.editingMessage == null &&
                                 canSend &&
-                                getPlatformName() == "android"
+                                (getPlatformName() == "android" || getPlatformName() == "ios")
 
                             val composerActionSize = if (isMobileView) 32.dp else buttonSize
                             val composerAttachSize = if (isMobileView) 32.dp else buttonSize
@@ -1213,10 +1241,29 @@ fun ChatInputBar(
                             }
 
                             if (uploadVisible && getPlatformName() != "android") {
+                                val attachAccountId = currentUser?.id
+                                val attachChannelId = channel.id
                                 FilePicker(
                                     show = showFilePicker,
-                                    onFileSelected = { it -> messageStore.pendingFiles.addAll(it.map { PendingFile(it.first, it.second) }) },
+                                    onFileSelected = { picked ->
+                                        if (userStore.currentUser.value?.id == attachAccountId &&
+                                            (navigationStore.selectedThread?.id ?: navigationStore.selectedChannel?.id) == attachChannelId
+                                        ) {
+                                            messageStore.pendingFiles.addAll(picked.map { PendingFile(it.first, it.second) })
+                                        }
+                                    },
                                     onDismiss = { showFilePicker = false }
+                                )
+                                me.lampu.lampcord.shared.utils.PlatformPhotoPicker(
+                                    show = showPhotoPicker,
+                                    onMediaSelected = { picked ->
+                                        if (userStore.currentUser.value?.id == attachAccountId &&
+                                            (navigationStore.selectedThread?.id ?: navigationStore.selectedChannel?.id) == attachChannelId
+                                        ) {
+                                            messageStore.pendingFiles.addAll(picked.map { PendingFile(it.first, it.second) })
+                                        }
+                                    },
+                                    onDismiss = { showPhotoPicker = false }
                                 )
                             }
 
@@ -1425,23 +1472,57 @@ fun ChatInputBar(
                                                 ),
                                                 label = "MediaButtonRotation"
                                             )
-                                            IconButton(
-                                                onClick = ::onAttachClick,
-                                                modifier = Modifier
-                                                    .size(composerAttachSize)
-                                                    .graphicsLayer(rotationZ = mediaRotation),
-                                                colors = IconButtonDefaults.iconButtonColors(
-                                                    containerColor = Color.Transparent,
-                                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            ) {
-                                                me.lampu.lampcord.shared.ui.icons.PackIcon(
-                                                    assetName = "PlusLargeIcon",
-                                                    fallback = Icons.Filled.Add(),
-                                                    contentDescription = stringResource(Res.string.add),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(composerAttachIconSize)
-                                                )
+                                            Box {
+                                                IconButton(
+                                                    onClick = ::onAttachClick,
+                                                    modifier = Modifier
+                                                        .size(composerAttachSize)
+                                                        .graphicsLayer(rotationZ = mediaRotation),
+                                                    colors = IconButtonDefaults.iconButtonColors(
+                                                        containerColor = Color.Transparent,
+                                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                ) {
+                                                    me.lampu.lampcord.shared.ui.icons.PackIcon(
+                                                        assetName = "PlusLargeIcon",
+                                                        fallback = Icons.Filled.Add(),
+                                                        contentDescription = stringResource(Res.string.add),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(composerAttachIconSize)
+                                                    )
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showIosAttachMenu,
+                                                    onDismissRequest = { showIosAttachMenu = false }
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("📷 从相册选图", fontSize = 14.sp) },
+                                                        onClick = {
+                                                            showIosAttachMenu = false
+                                                            showPhotoPicker = true
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("📁 选择文件", fontSize = 14.sp) },
+                                                        onClick = {
+                                                            showIosAttachMenu = false
+                                                            showFilePicker = true
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("📋 粘贴剪贴板图片", fontSize = 14.sp) },
+                                                        onClick = {
+                                                            showIosAttachMenu = false
+                                                            val pasted = getClipboardFiles()
+                                                            if (pasted.isNotEmpty()) {
+                                                                messageStore.pendingFiles.addAll(pasted.map { PendingFile(it.first, it.second) })
+                                                                showToast("已粘贴 ${pasted.size} 张剪贴板图片")
+                                                            } else {
+                                                                showToast("剪贴板中没有图片")
+                                                            }
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
 

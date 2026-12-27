@@ -308,4 +308,35 @@ class QQConversationModelTest {
         assertNull(computeQQUnreadJumpInfo(msgs, ackMessageId = "0", hasMoreHistory = true))
         assertNull(computeQQUnreadJumpInfo(msgs, ackMessageId = null, hasMoreHistory = true))
     }
+
+    @Test
+    fun v160SurfacesRedDraftPrefixAndPreviewInConversationList() {
+        val dmChannel = Channel(
+            id = "dm_draft_1",
+            type = 1,
+            recipient_ids = listOf("u_peer"),
+            last_message_id = kotlinx.serialization.json.JsonPrimitive("1200000000000000000")
+        )
+        val peer = User(id = "u_peer", username = "alice", global_name = "Alice")
+        val items = buildQQConversationList(
+            privateChannels = listOf(dmChannel),
+            guilds = emptyList(),
+            allChannels = emptyMap(),
+            channelBadges = emptyMap(),
+            guildBadges = emptyMap(),
+            recentIds = emptyMap(),
+            mutedChannelIds = emptySet(),
+            mutedGuildIds = emptySet(),
+            localPinnedKeys = emptySet(),
+            users = mapOf("u_peer" to peer),
+            relationships = emptyList(),
+            presences = emptyMap(),
+            currentUserId = "u_me",
+            draftMessages = mapOf("dm_draft_1" to "等会一起吃晚饭吗\n我快到了")
+        )
+        assertEquals(1, items.size)
+        val dm = items.first() as QQConversationItem.DirectMessage
+        assertEquals("[草稿]", dm.mentionPrefix)
+        assertEquals("等会一起吃晚饭吗 我快到了", dm.subtitle)
+    }
 }

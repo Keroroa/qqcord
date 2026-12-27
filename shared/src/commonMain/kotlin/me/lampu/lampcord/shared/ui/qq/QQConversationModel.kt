@@ -455,6 +455,7 @@ fun buildQQConversationList(
     currentUserId: String?,
     latestCachedMessage: (String) -> Message? = { null },
     persistedPreviews: Map<String, String> = emptyMap(),
+    draftMessages: Map<String, String> = emptyMap(),
     channelViewableFilter: (Guild, Channel) -> Boolean = { _, _ -> true },
     statusResolver: (String) -> String = { userId -> presences[userId]?.status ?: "offline" },
     channelNameFormatter: (String) -> String = { raw -> runCatching { CleanUtils.cleanChannelName(raw) }.getOrDefault(raw) },
@@ -490,7 +491,9 @@ fun buildQQConversationList(
                 ?: recipients.mapNotNull { nicknameByUserId[it.id] ?: it.global_name ?: it.username }
                     .joinToString("、")
                     .ifBlank { "群聊" }
-            val subtitle = formatMessagePreview(cachedLatest, showSenderName = true)
+            val draftText = draftMessages[channel.id]?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }
+            val subtitle = draftText
+                ?: formatMessagePreview(cachedLatest, showSenderName = true)
                 ?: persistedPreviews[channel.id]
                 ?: if (isUnread) "有新消息" else "${recipients.size + 1} 位成员"
             val avatarUrl = channel.icon?.let { CdnUrls.getChannelIconUrl(channel.id, it, 128) }
@@ -501,7 +504,11 @@ fun buildQQConversationList(
                     memberCount = recipients.size + 1,
                     title = title,
                     subtitle = subtitle,
-                    mentionPrefix = if (mentionCount > 0) "[有人@我]" else null,
+                    mentionPrefix = when {
+                        draftText != null -> "[草稿]"
+                        mentionCount > 0 -> "[有人@我]"
+                        else -> null
+                    },
                     avatarUrl = avatarUrl,
                     lastActivityMillis = activityMs,
                     isPinned = isPinned,
@@ -517,7 +524,9 @@ fun buildQQConversationList(
             val title = peer?.let { nicknameByUserId[it.id] ?: it.global_name ?: it.username } ?: "私聊"
             val status = peer?.let { statusResolver(it.id) } ?: "offline"
             val presence = peer?.let { presences[it.id] }
-            val subtitle = formatMessagePreview(cachedLatest, showSenderName = false)
+            val draftText = draftMessages[channel.id]?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }
+            val subtitle = draftText
+                ?: formatMessagePreview(cachedLatest, showSenderName = false)
                 ?: persistedPreviews[channel.id]
                 ?: if (isUnread) "发来一条新消息" else "[${formatQQPresenceLabel(status, presence)}]"
             val avatarUrl = peer?.let { CdnUrls.getUserAvatarUrl(it.id, it.avatar, 128) }
@@ -528,7 +537,7 @@ fun buildQQConversationList(
                     peer = peer,
                     title = title,
                     subtitle = subtitle,
-                    mentionPrefix = null,
+                    mentionPrefix = if (draftText != null) "[草稿]" else null,
                     avatarUrl = avatarUrl,
                     onlineStatus = status,
                     lastActivityMillis = activityMs,
@@ -616,9 +625,11 @@ fun buildQQConversationList(
                 .maxByOrNull { it.toLongOrNull() ?: 0L }
             val chActivityMs = snowflakeToEpochMillis(chSnowflake)
             val chCleanName = channelNameFormatter(ch.name ?: "chat").ifBlank { "chat" }
+            val chDraft = draftMessages[ch.id]?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }
             val chLatestMsg = latestCachedMessage(ch.id)
             val chPreview = formatMessagePreview(chLatestMsg, showSenderName = true) ?: persistedPreviews[ch.id]
             val chSubtitle = when {
+                chDraft != null -> chDraft
                 chPreview != null -> chPreview
                 chUnread -> "有新消息 · 点击直接聊天"
                 else -> "#$chCleanName · 文字聊天频道"
@@ -632,7 +643,11 @@ fun buildQQConversationList(
                     channelDisplayName = chCleanName,
                     title = guildTitle,
                     subtitle = chSubtitle,
-                    mentionPrefix = if (chMentions > 0) "[有人@我]" else null,
+                    mentionPrefix = when {
+                        chDraft != null -> "[草稿]"
+                        chMentions > 0 -> "[有人@我]"
+                        else -> null
+                    },
                     avatarUrl = avatarUrl,
                     lastActivityMillis = chActivityMs,
                     isPinned = chPinned,

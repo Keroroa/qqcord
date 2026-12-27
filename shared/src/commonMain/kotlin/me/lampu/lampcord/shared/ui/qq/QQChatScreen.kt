@@ -153,7 +153,10 @@ fun QQChatScreen(
     var showChannelSwitcherSheet by remember(channel.id) { mutableStateOf(false) }
     var showChannelStyleMenu by remember(channel.id) { mutableStateOf(false) }
     var showGlossaryExtractSheet by remember(channel.id) { mutableStateOf(false) }
+    var showChatSummarySheet by remember(channel.id) { mutableStateOf(false) }
+    var smartReplyTargetMessage by remember(channel.id) { mutableStateOf<Message?>(null) }
     var pendingMentionInsert by remember(channel.id) { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingQuickReplyInsert by remember(channel.id) { mutableStateOf<Pair<Long, String>?>(null) }
     val allGuildChannels by guildStore.allGuildChannels.collectAsState()
     val channelBadges by readStateStore.badges.collectAsState()
 
@@ -650,6 +653,20 @@ fun QQChatScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
+                                        text = "⚡ AI 爬楼速览（总结近期/未读要点）",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.brandBlue
+                                    )
+                                },
+                                onClick = {
+                                    showChannelStyleMenu = false
+                                    showChatSummarySheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
                                         text = "✨ 总结本频道术语 / 黑话入库",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
@@ -664,6 +681,14 @@ fun QQChatScreen(
                         }
                     }
 
+                    IconButton(onClick = { showChatSummarySheet = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome(),
+                            contentDescription = "AI 爬楼速览",
+                            tint = palette.brandBlue,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                     IconButton(onClick = { favoritesStore.toggle(channelId) }) {
                         Icon(
                             imageVector = Icons.Rounded.PushPin(),
@@ -783,6 +808,9 @@ fun QQChatScreen(
                                     recentContextLines = priorContextLines,
                                     onQuickMention = { uid, name ->
                                         pendingMentionInsert = uid to name
+                                    },
+                                    onRequestSmartReplies = { target ->
+                                        smartReplyTargetMessage = target
                                     }
                                 )
                             }
@@ -1025,6 +1053,8 @@ fun QQChatScreen(
                             channel = activeChannel,
                             pendingMentionInsert = pendingMentionInsert,
                             onMentionInserted = { pendingMentionInsert = null },
+                            pendingQuickReplyInsert = pendingQuickReplyInsert,
+                            onQuickReplyInserted = { pendingQuickReplyInsert = null },
                             recentContextLines = inputContextLines,
                             modifier = Modifier.fillMaxWidth(),
                             onHeightChanged = { h -> composerHeightPx = h }
@@ -1161,6 +1191,76 @@ fun QQChatScreen(
                 channelContext = sheetCtx,
                 sourceLabel = if (isDm) headerTitle else "#$headerTitle 近期记录",
                 onDismiss = { showGlossaryExtractSheet = false }
+            )
+        }
+
+        // One-tap AI Unread / Catch-Up Summary Sheet
+        if (showChatSummarySheet) {
+            val summaryMessages = remember(channelId, filteredMessages.size, filteredMessages.firstOrNull()?.id) {
+                filteredMessages
+                    .filter { it.content.isNotBlank() && !it.isDeleted && !it.isPending && it.sendError == null }
+                    .take(45)
+                    .reversed()
+                    .map { msg ->
+                        val author = msg.author?.global_name ?: msg.author?.username ?: "成员"
+                        Triple(msg.id, author, msg.content.trim())
+                    }
+            }
+            val summaryCtx = remember(channelId, guild?.name, activeChannel.name, activeChannel.topic, activeChannel.type) {
+                ChannelTranslationContext(
+                    channelId = channelId,
+                    guildName = guild?.name,
+                    categoryName = activeChannel.parent_id?.let { allGuildChannels[it]?.name },
+                    channelName = activeChannel.name,
+                    channelTopic = activeChannel.topic,
+                    channelType = activeChannel.type
+                )
+            }
+            QQChatSummarySheet(
+                messages = summaryMessages,
+                currentUserName = currentUser?.global_name ?: currentUser?.username,
+                channelContext = summaryCtx,
+                sourceLabel = if (isDm) headerTitle else "#$headerTitle",
+                onJumpToMessage = { targetId ->
+                    messageStore.jumpToMessage(channelId, targetId)
+                },
+                onDismiss = { showChatSummarySheet = false }
+            )
+        }
+
+        // Long-press AI Bilingual Smart Reply Sheet
+        smartReplyTargetMessage?.let { targetMsg ->
+            val replyCtxLines = remember(channelId, targetMsg.id, filteredMessages.size) {
+                val idx = filteredMessages.indexOfFirst { it.id == targetMsg.id }
+                if (idx < 0) emptyList()
+                else filteredMessages.drop(idx + 1)
+                    .filter { !it.isDeleted && !it.isPending && it.sendError == null && it.content.isNotBlank() }
+                    .take(3)
+                    .map { m ->
+                        val a = m.author?.global_name ?: m.author?.username ?: "成员"
+                        "$a: ${m.content.trim().take(80)}"
+                    }
+                    .reversed()
+            }
+            val replyCtx = remember(channelId, guild?.name, activeChannel.name, activeChannel.topic, activeChannel.type) {
+                ChannelTranslationContext(
+                    channelId = channelId,
+                    guildName = guild?.name,
+                    categoryName = activeChannel.parent_id?.let { allGuildChannels[it]?.name },
+                    channelName = activeChannel.name,
+                    channelTopic = activeChannel.topic,
+                    channelType = activeChannel.type
+                )
+            }
+            QQSmartReplySheet(
+                targetMessage = targetMsg,
+                recentContextLines = replyCtxLines,
+                channelContext = replyCtx,
+                onSelectReply = { replyText ->
+                    messageStore.replyingTo = targetMsg
+                    pendingQuickReplyInsert = me.lampu.lampcord.shared.utils.getCurrentTimeMillis() to replyText
+                },
+                onDismiss = { smartReplyTargetMessage = null }
             )
         }
     }

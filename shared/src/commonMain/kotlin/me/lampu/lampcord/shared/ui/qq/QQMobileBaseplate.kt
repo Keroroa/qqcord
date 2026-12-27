@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -16,6 +17,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -326,6 +331,57 @@ private fun QQMobileBaseplateRoot(
     val incomingFriendCount = remember(relationships) {
         relationships.count { it.type == 3 }
     }
+    val replyLaterCount = QQReplyLaterStore.items.size
+
+    // Restore last visited chat page when switching accounts (survives MainScreen Connected(epoch) rebuilds)
+    var sessionSnapshotReady by remember(currentUser?.id) { mutableStateOf(false) }
+    LaunchedEffect(currentUser?.id, allChannels.size, privateChannels.size) {
+        val uid = currentUser?.id ?: return@LaunchedEffect
+        if (allChannels.isEmpty() && privateChannels.isEmpty()) return@LaunchedEffect
+        if (!sessionSnapshotReady) {
+            val shouldRestore = QQAccountSnapshotStore.consumeShouldRestoreOnSwitch(uid)
+            if (shouldRestore && pageStack.size == 1 && pageStack.lastOrNull() == QQPage.RootTabs) {
+                val snap = QQAccountSnapshotStore.get(uid)
+                val savedChId = snap?.lastChannelId
+                if (!savedChId.isNullOrBlank()) {
+                    val dm = privateChannels.firstOrNull { it.id == savedChId }
+                    val gch = allChannels[savedChId]
+                    val targetGuild = (snap.lastGuildId ?: gch?.guild_id)?.let { gid -> guilds.firstOrNull { it.id == gid } }
+                    when {
+                        dm != null -> openDmChannel(dm)
+                        gch != null && targetGuild != null -> openGuildChannel(targetGuild, gch)
+                    }
+                }
+            }
+            sessionSnapshotReady = true
+        }
+    }
+
+    // Continuously save lightweight unread + last-chat snapshot only after READY populates channels
+    LaunchedEffect(sessionSnapshotReady, currentUser?.id, totalMessageBadge, currentPage, allChannels, privateChannels) {
+        val uid = currentUser?.id ?: return@LaunchedEffect
+        if (!sessionSnapshotReady) return@LaunchedEffect
+        val chatPage = currentPage as? QQPage.Chat
+        val lastChId = chatPage?.channelId
+        val lastGId = chatPage?.guildId
+        val lastLabel = if (chatPage != null) {
+            val ch = allChannels[chatPage.channelId] ?: privateChannels.firstOrNull { it.id == chatPage.channelId }
+            when {
+                ch == null -> null
+                ch.guild_id != null -> "#${me.lampu.lampcord.shared.utils.CleanUtils.cleanChannelName(ch.name ?: "频道")}"
+                ch.type == 3 -> ch.name?.takeIf { it.isNotBlank() } ?: "群聊"
+                else -> ch.recipients?.firstOrNull { it.id != uid }?.let { it.global_name ?: it.username } ?: "私聊"
+            }
+        } else null
+        QQAccountSnapshotStore.record(
+            accountId = uid,
+            unreadCount = totalMessageBadge,
+            lastChannelId = lastChId,
+            lastGuildId = lastGId,
+            lastChannelLabel = lastLabel,
+            clearLastChannel = (currentPage == QQPage.RootTabs)
+        )
+    }
 
     // System back handling
     PlatformRootBackHandler(
@@ -411,7 +467,47 @@ private fun QQMobileBaseplateRoot(
             )
         }
     ) {
-        Box(modifier = Modifier.fillMaxSize().background(palette.pageBackground)) {
+        val edgeBackDensity = LocalDensity.current
+        val edgeBackHaptic = LocalHapticFeedback.current
+        val edgeBackZonePx = with(edgeBackDensity) { 28.dp.toPx() }
+        val edgeBackThresholdPx = with(edgeBackDensity) { 72.dp.toPx() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.pageBackground)
+                .pointerInput(pageStack.size) {
+                    if (pageStack.size <= 1) return@pointerInput
+                    var startedInEdge = false
+                    var dragAccumX = 0f
+                    var poppedThisGesture = false
+                    detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            startedInEdge = startOffset.x <= edgeBackZonePx
+                            dragAccumX = 0f
+                            poppedThisGesture = false
+                        },
+                        onDragEnd = {
+                            startedInEdge = false
+                            dragAccumX = 0f
+                            poppedThisGesture = false
+                        },
+                        onDragCancel = {
+                            startedInEdge = false
+                            dragAccumX = 0f
+                            poppedThisGesture = false
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            if (!startedInEdge || poppedThisGesture) return@detectHorizontalDragGestures
+                            dragAccumX += dragAmount
+                            if (dragAccumX >= edgeBackThresholdPx) {
+                                poppedThisGesture = true
+                                edgeBackHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                popPage()
+                            }
+                        }
+                    )
+                }
+        ) {
             AnimatedContent(
                 targetState = currentPage,
                 transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -428,6 +524,7 @@ private fun QQMobileBaseplateRoot(
                                     messageBadgeCount = totalMessageBadge,
                                     hasUnreadDot = hasAnyUnread,
                                     contactsBadgeCount = incomingFriendCount,
+                                    dynamicBadgeCount = replyLaterCount,
                                     onSelectTab = { tab ->
                                         if (tab == QQBottomTab.MESSAGES && selectedTab == QQBottomTab.MESSAGES) {
                                             jumpUnreadSignal++
@@ -492,6 +589,17 @@ private fun QQMobileBaseplateRoot(
                                         },
                                         onOpenChannel = { ch, guild ->
                                             if (guild != null) openGuildChannel(guild, ch) else openDmChannel(ch)
+                                        },
+                                        onJumpToReplyLater = { todo ->
+                                            val ch = allChannels[todo.channelId] ?: privateChannels.firstOrNull { it.id == todo.channelId }
+                                            val g = (todo.guildId ?: ch?.guild_id)?.let { gid -> guilds.firstOrNull { it.id == gid } }
+                                            if (ch != null) {
+                                                if (g != null) openGuildChannel(g, ch) else openDmChannel(ch)
+                                                messageStore.jumpToMessage(ch.id, todo.messageId)
+                                            } else {
+                                                channelNavigator.navigateToChannel(todo.channelId, todo.guildId)
+                                                messageStore.jumpToMessage(todo.channelId, todo.messageId)
+                                            }
                                         }
                                     )
                                 }
@@ -827,6 +935,7 @@ private fun QQBottomNavigationBar(
     messageBadgeCount: Int,
     hasUnreadDot: Boolean,
     contactsBadgeCount: Int,
+    dynamicBadgeCount: Int = 0,
     onSelectTab: (QQBottomTab) -> Unit,
 ) {
     val palette = LocalQQPalette.current
@@ -911,6 +1020,24 @@ private fun QQBottomNavigationBar(
                             ) {
                                 Text(
                                     text = if (contactsBadgeCount > 99) "99+" else contactsBadgeCount.toString(),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    lineHeight = 12.sp
+                                )
+                            }
+                        } else if (tab == QQBottomTab.DYNAMIC && dynamicBadgeCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = 2.dp, y = (-2).dp)
+                                    .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.brandBlue)
+                                    .padding(horizontal = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (dynamicBadgeCount > 99) "99+" else dynamicBadgeCount.toString(),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,

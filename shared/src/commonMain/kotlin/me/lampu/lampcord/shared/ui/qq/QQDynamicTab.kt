@@ -41,6 +41,7 @@ fun QQDynamicTab(
     onOpenSettings: () -> Unit,
     onJumpToMention: (Message, Channel?, Guild?) -> Unit,
     onOpenChannel: (Channel, Guild?) -> Unit,
+    onJumpToReplyLater: (ReplyLaterItem) -> Unit = {},
     mentionsStore: MentionsStore = koinInject(),
     favoritesStore: FavoritesStore = koinInject(),
     guildStore: GuildStore = koinInject(),
@@ -106,6 +107,9 @@ fun QQDynamicTab(
 
         HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
 
+        val replyLaterOwnerId = currentUser?.id
+        val replyLaterItems = QQReplyLaterStore.items.toList()
+
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -113,6 +117,99 @@ fun QQDynamicTab(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Reply-Later To-Do Card ("稍后回复")
+            if (replyLaterItems.isNotEmpty()) {
+                item(key = "reply_later_card") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.cardBackground,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "📌 稍后回复待办 (${replyLaterItems.size})",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.brandBlue,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "点击跳转 · 点勾完成",
+                                    fontSize = 11.sp,
+                                    color = palette.textTertiary
+                                )
+                            }
+                            replyLaterItems.forEachIndexed { index, todo ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onJumpToReplyLater(todo) }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AvatarWithDecoration(
+                                        avatarUrl = todo.authorAvatarUrl,
+                                        decorationData = null,
+                                        size = 34.dp
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = todo.authorName,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = todo.channelLabel,
+                                                fontSize = 11.sp,
+                                                color = palette.textTertiary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = todo.preview,
+                                            fontSize = 13.sp,
+                                            color = palette.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    IconButton(
+                                        onClick = { QQReplyLaterStore.remove(todo.messageId, replyLaterOwnerId) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check(),
+                                            contentDescription = "标记完成",
+                                            tint = Color(0xFF23C559),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                if (index < replyLaterItems.lastIndex) {
+                                    HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 58.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Favorite / Starred Channels Card
             if (favoriteChannels.isNotEmpty()) {
                 item(key = "fav_channels_card") {

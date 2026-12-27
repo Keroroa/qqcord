@@ -81,6 +81,7 @@ fun QQMessageBubble(
     channelContext: ChannelTranslationContext? = null,
     recentContextLines: List<String> = emptyList(),
     onQuickMention: ((userId: String, displayName: String) -> Unit)? = null,
+    onRequestSmartReplies: ((Message) -> Unit)? = null,
 ) {
     if (message.type != null && message.type != 0 && message.type != 19 && message.type != 20) {
         SystemMessage(message)
@@ -205,7 +206,8 @@ fun QQMessageBubble(
     }
 
     val errorColor = MaterialTheme.colorScheme.error
-    val contextMenuItems = remember(message, isMe, canAddReaction, canManageMessages, cAuthor, errorColor, translationState) {
+    val isReplyLaterQueued = QQReplyLaterStore.isQueued(message.id)
+    val contextMenuItems = remember(message, isMe, canAddReaction, canManageMessages, cAuthor, errorColor, translationState, isReplyLaterQueued, onRequestSmartReplies) {
         if (message.isPending) {
             return@remember listOf(
                 ContextMenuItem("取消发送", { Icons.Rounded.Delete() }, onClick = { messageStore.deletePendingMessage(message) }, color = errorColor, group = "Destructive")
@@ -213,6 +215,31 @@ fun QQMessageBubble(
         }
         buildList {
             add(ContextMenuItem("回复", { Icons.Rounded.Reply() }, onClick = { messageStore.replyingTo = message }, group = "Primary"))
+            if (message.content.isNotBlank() && !message.isDeleted && !message.isPending && message.sendError == null && onRequestSmartReplies != null) {
+                add(ContextMenuItem("AI 快捷回复（3条候选）", { Icons.Rounded.AutoAwesome() }, onClick = {
+                    onRequestSmartReplies(message)
+                }, group = "Primary"))
+            }
+            add(ContextMenuItem(if (isReplyLaterQueued) "移出稍后回复" else "稍后回复", { Icons.Rounded.PushPin() }, onClick = {
+                val authorLabel = cAuthor?.global_name ?: cAuthor?.username ?: "用户"
+                val chLabel = channelContext?.let { ctx ->
+                    val chName = ctx.channelName?.let { "#${CleanUtils.cleanChannelName(it)}" } ?: "私聊"
+                    if (!ctx.guildName.isNullOrBlank()) "${ctx.guildName} · $chName" else chName
+                } ?: "聊天"
+                val added = QQReplyLaterStore.toggle(
+                    item = ReplyLaterItem(
+                        messageId = message.id,
+                        channelId = message.channel_id,
+                        guildId = guildId,
+                        authorName = authorLabel,
+                        authorAvatarUrl = cAuthor?.let { me.lampu.lampcord.shared.api.CdnUrls.getUserAvatarUrl(it.id, it.avatar, 64) },
+                        channelLabel = chLabel,
+                        preview = formatMessagePreview(message, showSenderName = false) ?: "[消息]"
+                    ),
+                    accountId = currentUser?.id
+                )
+                showToast(if (added) "已加入「动态 → 稍后回复」待办" else "已移出稍后回复")
+            }, group = "Primary"))
             if (message.content.isNotBlank()) {
                 add(ContextMenuItem("复制文本", { Icons.Rounded.ContentCopy() }, onClick = { setClipboardText(message.content) }, group = "Primary"))
                 val curTrans = translationState

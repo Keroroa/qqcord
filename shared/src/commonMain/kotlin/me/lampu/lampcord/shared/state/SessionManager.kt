@@ -24,7 +24,10 @@ import me.lampu.lampcord.shared.model.User
 import me.lampu.lampcord.shared.notifications.MessageNotifier
 import me.lampu.lampcord.shared.notifications.PushTokenRegistrar
 import me.lampu.lampcord.shared.settings.Settings
+import me.lampu.lampcord.shared.ui.qq.QQAccountSnapshotStore
+import me.lampu.lampcord.shared.ui.qq.QQDraftPersistence
 import me.lampu.lampcord.shared.ui.qq.QQPreviewCache
+import me.lampu.lampcord.shared.ui.qq.QQReplyLaterStore
 import me.lampu.lampcord.shared.update.UpdateManager
 import me.lampu.lampcord.shared.utils.Logging
 import me.lampu.lampcord.shared.utils.PlatformLock
@@ -253,6 +256,9 @@ class SessionManager(
             Settings.shared.discordToken = activeToken
             Settings.shared.activeAccountScopeId = user.id
             QQPreviewCache.setActiveAccount(user.id)
+            QQDraftPersistence.setActiveAccount(user.id)
+            QQDraftPersistence.loadInto(messageStore.draftMessages)
+            QQReplyLaterStore.setActiveAccount(user.id)
             settingsStore?.setActiveAccount(user.id)
             favoritesStore?.setActiveAccount(user.id)
             dmCategoriesStore?.setActiveAccount(user.id)
@@ -472,6 +478,9 @@ class SessionManager(
         // Always remove by userId as well so a rotated token saved via "仅保存" for the same user is never left behind
         if (!oldUserId.isNullOrBlank()) {
             tokenStore.removeAccountByUserId(oldUserId)
+            QQAccountSnapshotStore.clearForAccount(oldUserId)
+            QQDraftPersistence.clearForAccount(oldUserId)
+            QQReplyLaterStore.clearForAccount(oldUserId)
         }
 
         if (nextAccount != null) {
@@ -501,6 +510,9 @@ class SessionManager(
         }
 
         tokenStore.removeAccountByUserId(userId)
+        QQAccountSnapshotStore.clearForAccount(userId)
+        QQDraftPersistence.clearForAccount(userId)
+        QQReplyLaterStore.clearForAccount(userId)
         if (isCurrent) {
             val next = if (switchToNextIfCurrent) {
                 tokenStore.fallbackValidAccount(excludingUserId = userId)
@@ -663,6 +675,8 @@ class SessionManager(
         dmCategoriesStore?.clearInMemory()
         searchStore?.clearHistoryInMemory()
         QQPreviewCache.clearInMemory()
+        QQDraftPersistence.clearInMemory()
+        QQReplyLaterStore.clearInMemory()
     }
 
     private suspend fun loginFlowFingerprint(): String {

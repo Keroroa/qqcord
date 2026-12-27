@@ -3,11 +3,35 @@ import Combine
 import Shared
 import SwiftUI
 import UIKit
+import UserNotifications
+
+private final class NotificationTapDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let userInfo = response.notification.request.content.userInfo
+        if let channelId = userInfo["channel_id"] as? String, !channelId.isEmpty {
+            let guildId = (userInfo["guild_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let accountId = (userInfo["account_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            MainViewControllerKt.handleNotificationTap(
+                channelId: channelId,
+                guildId: guildId,
+                accountId: accountId
+            )
+        }
+        completionHandler()
+    }
+}
 
 @main
 struct LampcordApp: App {
+    private let notificationDelegate = NotificationTapDelegate()
+
     init() {
         configureAppAudioSession()
+        UNUserNotificationCenter.current().delegate = notificationDelegate
         LampcordPlatform.shared.initialize()
     }
 

@@ -79,11 +79,13 @@ private fun readUrl(url: NSURL): Pair<String, ByteArray>? {
                 val d = file.readDataToEndOfFileAndReturnError(err.ptr)
                 if (err.value != null) null else d
             } ?: return null
-            val length = data.length.toInt()
-            if (length <= 0) return name to ByteArray(0)
+            val rawLen = data.length.toLong()
+            val rawPtr = data.bytes ?: return null
+            if (rawLen <= 0L || rawLen > 50L * 1024L * 1024L) return null
+            val length = rawLen.toInt()
             val bytes = ByteArray(length)
             bytes.usePinned { pinned ->
-                platform.posix.memcpy(pinned.addressOf(0), data.bytes, data.length)
+                platform.posix.memcpy(pinned.addressOf(0), rawPtr, length.toULong())
             }
             name to bytes
         } finally {

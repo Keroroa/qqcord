@@ -5,6 +5,7 @@ import me.lampu.lampcord.shared.state.ChannelTranslationContext
 import me.lampu.lampcord.shared.state.TranslationStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -387,5 +388,44 @@ class AiTranslationServiceTest {
         // Local Ollama/LM Studio detection
         assertTrue(AiTranslationService.isLocalEndpoint("http://192.168.1.50:11434/v1"))
         assertFalse(AiTranslationService.isLocalEndpoint("https://api.openai.com/v1"))
+    }
+
+    @Test
+    fun v160ParsesChatSummaryBulletsAndSmartRepliesSafely() {
+        val idMap = mapOf(1 to "100001", 3 to "100003")
+        val rawSummary = """
+            ```json
+            [
+              {"category":"提及你","summary":"Alice 问今晚几点开黑","idx":1},
+              {"category":"核心结论","summary":"决定先升级到 v1.6.0 再测试","idx":3},
+              {"category":"忽略无效","summary":"无序号条目","idx":99}
+            ]
+            ```
+        """.trimIndent()
+        val bullets = AiTranslationService.parseChatSummaryJson(rawSummary, idMap)
+        assertEquals(3, bullets.size)
+        assertEquals("提及你", bullets[0].category)
+        assertEquals("100001", bullets[0].messageId)
+        assertEquals("100003", bullets[1].messageId)
+        assertNull(bullets[2].messageId)
+
+        val fallbackBullets = AiTranslationService.parseChatSummaryJson("- 第一条要点\n- 第二条总结内容", idMap)
+        assertEquals(2, fallbackBullets.size)
+        assertEquals("第一条要点", fallbackBullets[0].summary)
+
+        val rawReplies = """
+            ```json
+            [
+              {"tone":"赞同跟进","reply":"Sounds great, count me in!","zh":"听起来很棒，算我一个！"},
+              {"tone":"礼貌追问","reply":"What time works best for everyone?","zh":"大家几点最方便？"},
+              {"tone":"委婉婉拒","reply":"Wish I could, maybe next round!","zh":"我也想去，下次一定！"}
+            ]
+            ```
+        """.trimIndent()
+        val replies = AiTranslationService.parseSmartRepliesJson(rawReplies)
+        assertEquals(3, replies.size)
+        assertEquals("赞同跟进", replies[0].tone)
+        assertEquals("Sounds great, count me in!", replies[0].reply)
+        assertEquals("听起来很棒，算我一个！", replies[0].zhMeaning)
     }
 }
