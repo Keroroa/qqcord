@@ -243,6 +243,35 @@ fun QQMessagesTab(
         }
     }
 
+    // Gently prefetch unread visible chat channels so their exact unread chat message counts
+    // populate on Home without marking any channel as read.
+    val prefetchedUnreadCountIds = remember(currentUser?.id) { mutableSetOf<String>() }
+    LaunchedEffect(displayedConversations.take(10).map { "${it.key}:${it.isUnread}:${it.unreadCount}" }, currentUser?.id) {
+        if (currentUser?.id == null) return@LaunchedEffect
+        val candidates = displayedConversations.take(10).mapNotNull { item ->
+            if (!item.isUnread || item.unreadCount > 0 || item.isMuted) return@mapNotNull null
+            when (item) {
+                is QQConversationItem.DirectMessage -> item.channel.id to null
+                is QQConversationItem.GroupDm -> item.channel.id to null
+                is QQConversationItem.ServerTextChannel -> item.channel.id to item.guild.id
+                is QQConversationItem.ServerFolder -> null
+            }
+        }.filter { (chId, _) -> chId !in prefetchedUnreadCountIds }.take(5)
+
+        for ((chId, gid) in candidates) {
+            prefetchedUnreadCountIds.add(chId)
+            if (messageStore.hasMessages(chId)) {
+                readStateStore.onHistory(chId)
+            } else {
+                messageStore.loadMoreMessages(chId, gid, null)
+                delay(450)
+                if (messageStore.hasMessages(chId)) {
+                    readStateStore.onHistory(chId)
+                }
+            }
+        }
+    }
+
     val myStatus = presenceStore.getUserStatus(
         currentUser?.id ?: "",
         currentUser?.id,
@@ -1263,8 +1292,8 @@ fun QQUnreadBadge(
 ) {
     val palette = LocalQQPalette.current
     val displayNumber = when {
-        mentionCount > 0 -> mentionCount
         !isMuted && unreadCount > 0 -> unreadCount
+        isMuted && mentionCount > 0 -> maxOf(unreadCount, mentionCount)
         else -> 0
     }
     when {

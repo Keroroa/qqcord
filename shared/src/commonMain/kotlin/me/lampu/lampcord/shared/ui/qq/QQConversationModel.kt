@@ -365,6 +365,20 @@ private val NON_CHAT_CHANNEL_KEYWORDS = listOf(
     "规则", "欢迎", "验证", "公告", "通知", "日志", "说明"
 )
 
+fun isQQAnnouncementOrNonChatChannel(
+    channel: Channel,
+    channelNameFormatter: (String) -> String = { raw -> runCatching { CleanUtils.cleanChannelName(raw) }.getOrDefault(raw) }
+): Boolean {
+    val type = channel.type ?: 0
+    if (type == 5) return true // Discord Announcement channel
+    if (type != 0 && type != 1 && type != 3) return true
+    if (channel.guild_id != null) {
+        val lower = channelNameFormatter(channel.name ?: "").lowercase()
+        if (NON_CHAT_CHANNEL_KEYWORDS.any { lower.contains(it) }) return true
+    }
+    return false
+}
+
 private fun chatChannelPriorityScore(cleanName: String, type: Int?): Int {
     val lower = cleanName.lowercase()
     var score = if ((type ?: 0) == 0) 100 else 10
@@ -483,7 +497,8 @@ fun buildQQConversationList(
         val activityMs = snowflakeToEpochMillis(latestSnowflake)
         val cachedLatest = latestCachedMessage(channel.id)
         val mentionCount = badge?.mentions ?: 0
-        val isUnread = badge?.unread == true || mentionCount > 0
+        val chatUnreadCount = badge?.unreadCount ?: 0
+        val isUnread = badge?.unread == true || chatUnreadCount > 0 || mentionCount > 0
 
         if (channel.type == 3) {
             val recipients = resolveDmRecipients(channel, users, currentUserId)
@@ -513,7 +528,7 @@ fun buildQQConversationList(
                     lastActivityMillis = activityMs,
                     isPinned = isPinned,
                     isUnread = isUnread,
-                    unreadCount = if (mentionCount > 0) mentionCount else if (isUnread) 1 else 0,
+                    unreadCount = chatUnreadCount,
                     mentionCount = mentionCount,
                     isMuted = isMuted
                 )
@@ -543,7 +558,7 @@ fun buildQQConversationList(
                     lastActivityMillis = activityMs,
                     isPinned = isPinned,
                     isUnread = isUnread,
-                    unreadCount = if (mentionCount > 0) mentionCount else if (isUnread) 1 else 0,
+                    unreadCount = chatUnreadCount,
                     mentionCount = mentionCount,
                     isMuted = isMuted
                 )
@@ -566,8 +581,9 @@ fun buildQQConversationList(
         var latestChannel: Channel? = null
         var latestSnowflakeNum = 0L
         var unreadChannels = 0
-        var mentionSum = gBadge?.mentions ?: 0
-        var channelMentionSum = 0
+        var chatUnreadMessageSum = 0
+        var chatMentionSum = 0
+        var anyChatChannelUnread = false
 
         for (ch in guildChannels) {
             val sn = listOfNotNull(recentIds[ch.id], ch.lastMessageId())
@@ -577,15 +593,20 @@ fun buildQQConversationList(
                 latestSnowflakeNum = sn
                 latestChannel = ch
             }
+            if (isQQAnnouncementOrNonChatChannel(ch, channelNameFormatter)) continue
             val cb = channelBadges[ch.id]
             val chMuted = ch.id in mutedChannelIds
-            if (cb != null && (cb.unread || cb.mentions > 0)) {
-                if (!chMuted) unreadChannels++
-                channelMentionSum += cb.mentions
+            if (cb != null && (cb.unread || cb.unreadCount > 0 || cb.mentions > 0)) {
+                anyChatChannelUnread = true
+                if (!chMuted) {
+                    unreadChannels++
+                    chatUnreadMessageSum += cb.unreadCount
+                    chatMentionSum += cb.mentions
+                }
             }
         }
-        val effectiveMentions = maxOf(mentionSum, channelMentionSum)
-        val isUnread = (gBadge?.unread == true || unreadChannels > 0 || effectiveMentions > 0)
+        val effectiveMentions = chatMentionSum
+        val isUnread = anyChatChannelUnread || (gBadge?.unread == true && guildChannels.isEmpty())
         val activityMs = if (latestSnowflakeNum > 0L) {
             snowflakeToEpochMillis(latestSnowflakeNum.toString())
         } else {
@@ -620,7 +641,8 @@ fun buildQQConversationList(
             val chMuted = isMuted || ch.id in mutedChannelIds
             val cb = channelBadges[ch.id]
             val chMentions = cb?.mentions ?: 0
-            val chUnread = cb?.unread == true || chMentions > 0
+            val chUnreadCount = cb?.unreadCount ?: 0
+            val chUnread = cb?.unread == true || chUnreadCount > 0 || chMentions > 0
             val chSnowflake = listOfNotNull(recentIds[ch.id], ch.lastMessageId(), ch.id)
                 .maxByOrNull { it.toLongOrNull() ?: 0L }
             val chActivityMs = snowflakeToEpochMillis(chSnowflake)
@@ -652,7 +674,7 @@ fun buildQQConversationList(
                     lastActivityMillis = chActivityMs,
                     isPinned = chPinned,
                     isUnread = chUnread,
-                    unreadCount = if (chMentions > 0) chMentions else if (chUnread) 1 else 0,
+                    unreadCount = chUnreadCount,
                     mentionCount = chMentions,
                     isMuted = chMuted
                 )
@@ -674,7 +696,7 @@ fun buildQQConversationList(
                 lastActivityMillis = activityMs,
                 isPinned = isPinned,
                 isUnread = isUnread,
-                unreadCount = if (effectiveMentions > 0) effectiveMentions else unreadChannels,
+                unreadCount = chatUnreadMessageSum,
                 mentionCount = effectiveMentions,
                 isMuted = isMuted
             )

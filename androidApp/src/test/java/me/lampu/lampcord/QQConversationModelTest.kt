@@ -339,4 +339,41 @@ class QQConversationModelTest {
         assertEquals("[草稿]", dm.mentionPrefix)
         assertEquals("等会一起吃晚饭吗 我快到了", dm.subtitle)
     }
+
+    @Test
+    fun v160ShowsActualUnreadChatCountAndExcludesAnnouncementChannels() {
+        val guild = Guild(id = "g_chat", name = "测试社区")
+        val chatCh = Channel(id = "c_chat", type = 0, name = "general-chat", guild_id = guild.id, position = 0)
+        val announceCh = Channel(id = "c_ann", type = 5, name = "announcements", guild_id = guild.id, position = 1)
+        val rulesCh = Channel(id = "c_rules", type = 0, name = "公告通知", guild_id = guild.id, position = 2)
+
+        assertFalse(isQQAnnouncementOrNonChatChannel(chatCh))
+        assertTrue(isQQAnnouncementOrNonChatChannel(announceCh))
+        assertTrue(isQQAnnouncementOrNonChatChannel(rulesCh))
+
+        val items = buildQQConversationList(
+            privateChannels = emptyList(),
+            guilds = listOf(guild),
+            allChannels = mapOf(chatCh.id to chatCh, announceCh.id to announceCh, rulesCh.id to rulesCh),
+            channelBadges = mapOf(
+                chatCh.id to ChannelBadge(unread = true, mentions = 2, unreadCount = 17),
+                announceCh.id to ChannelBadge(unread = true, mentions = 9, unreadCount = 9),
+                rulesCh.id to ChannelBadge(unread = true, mentions = 5, unreadCount = 5)
+            ),
+            guildBadges = mapOf(guild.id to GuildBadge(unread = true, mentions = 16)),
+            recentIds = emptyMap(),
+            mutedChannelIds = emptySet(),
+            mutedGuildIds = emptySet(),
+            localPinnedKeys = emptySet(),
+            users = emptyMap(),
+            relationships = emptyList(),
+            presences = emptyMap(),
+            currentUserId = "u_me"
+        )
+        val chatRow = items.filterIsInstance<QQConversationItem.ServerTextChannel>().single()
+        assertEquals(17, chatRow.unreadCount)
+        val folderRow = items.filterIsInstance<QQConversationItem.ServerFolder>().single()
+        assertEquals(17, folderRow.unreadCount)
+        assertEquals(2, folderRow.mentionCount)
+    }
 }

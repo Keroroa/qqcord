@@ -304,29 +304,42 @@ private fun QQMobileBaseplateRoot(
         profileStore.preloadOwnProfile(currentUser?.id)
     }
 
-    // Aggregate badge counts for QQ bottom tabs (exclude spam/message-request/muted DMs & muted guilds)
+    // Aggregate unread CHAT message counts for QQ bottom tab (exclude spam/muted DMs and Announcement channels)
     val userGuildSettingsStore: UserGuildSettingsStore = koinInject()
     val userGuildSettings by userGuildSettingsStore.userGuildSettings.collectAsState()
-    val totalMessageBadge = remember(privateChannels, channelBadges, guildBadges, userGuildSettings) {
+    val totalMessageBadge = remember(privateChannels, allChannels, channelBadges, userGuildSettings) {
         val dmCount = privateChannels.sumOf { ch ->
             if (ch.is_message_request == true || ch.is_spam == true) return@sumOf 0
             if (userGuildSettingsStore.isChannelMuted(null, ch.id)) return@sumOf 0
             val b = channelBadges[ch.id]
             when {
                 b == null -> 0
-                b.mentions > 0 -> b.mentions
+                b.unreadCount > 0 -> b.unreadCount
                 b.unread -> 1
                 else -> 0
             }
         }
-        val guildMentions = guildBadges.entries.sumOf { (gid, b) ->
-            if (userGuildSettingsStore.isGuildMuted(gid)) 0 else b.mentions
+        val guildChatCount = allChannels.values.sumOf { ch ->
+            val gid = ch.guild_id ?: return@sumOf 0
+            if (isQQAnnouncementOrNonChatChannel(ch)) return@sumOf 0
+            if (userGuildSettingsStore.isGuildMuted(gid) || userGuildSettingsStore.isChannelMuted(gid, ch.id)) return@sumOf 0
+            val b = channelBadges[ch.id] ?: return@sumOf 0
+            b.unreadCount
         }
-        dmCount + guildMentions
+        dmCount + guildChatCount
     }
-    val hasAnyUnread = remember(channelBadges, guildBadges) {
-        channelBadges.values.any { it.unread || it.mentions > 0 } ||
-            guildBadges.values.any { it.unread || it.mentions > 0 }
+    val hasAnyUnread = remember(privateChannels, allChannels, channelBadges, userGuildSettings) {
+        privateChannels.any { ch ->
+            ch.is_message_request != true && ch.is_spam != true &&
+                !userGuildSettingsStore.isChannelMuted(null, ch.id) &&
+                channelBadges[ch.id]?.let { it.unread || it.unreadCount > 0 } == true
+        } || allChannels.values.any { ch ->
+            val gid = ch.guild_id ?: return@any false
+            !isQQAnnouncementOrNonChatChannel(ch) &&
+                !userGuildSettingsStore.isGuildMuted(gid) &&
+                !userGuildSettingsStore.isChannelMuted(gid, ch.id) &&
+                channelBadges[ch.id]?.let { it.unread || it.unreadCount > 0 } == true
+        }
     }
     val incomingFriendCount = remember(relationships) {
         relationships.count { it.type == 3 }

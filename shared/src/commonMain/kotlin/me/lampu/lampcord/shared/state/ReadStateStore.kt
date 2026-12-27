@@ -20,7 +20,9 @@ import me.lampu.lampcord.shared.utils.getCurrentTimeMillis
 data class ChannelBadge(
     val unread: Boolean = false,
     val important: Boolean = false,
-    val mentions: Int = 0
+    val mentions: Int = 0,
+    val unreadCount: Int = 0,
+    val estimated: Boolean = false
 )
 
 data class GuildBadge(
@@ -732,7 +734,9 @@ class ReadStateStore(
         return ChannelBadge(
             unread = unread,
             important = unread && (importantUnreads || e.mentionCount > 0),
-            mentions = e.mentionCount
+            mentions = e.mentionCount,
+            unreadCount = if (unread) e.unreadCount else 0,
+            estimated = unread && e.estimated
         )
     }
 
