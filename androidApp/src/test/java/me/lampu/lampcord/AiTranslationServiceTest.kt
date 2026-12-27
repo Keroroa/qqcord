@@ -1,5 +1,12 @@
 package me.lampu.lampcord
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import me.lampu.lampcord.shared.state.AiProviderImport
+import me.lampu.lampcord.shared.state.GoogleTranslationGate
+import me.lampu.lampcord.shared.state.TranslationRateLimitedException
 import me.lampu.lampcord.shared.state.AiTranslationService
 import me.lampu.lampcord.shared.state.ChannelTranslationContext
 import me.lampu.lampcord.shared.state.TranslationStyle
@@ -10,6 +17,72 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AiTranslationServiceTest {
+
+    @Test
+    fun importsLabeledProviderAndNormalizesSecureUrlsWithoutExposingCredentials() {
+        val candidate = requireNotNull(AiProviderImport.parse("Workbuddy2API\nhttp://proxy.example.com/v1/\nkey：example_--test-token"))
+        assertEquals("https://proxy.example.com/v1", candidate.baseUrl)
+        assertEquals("example_--test-token", candidate.apiKey)
+        assertFalse(candidate.toString().contains(candidate.apiKey))
+        assertEquals("https://proxy.example.com/v1/models", AiTranslationService.resolveModelsUrl(candidate.baseUrl))
+        assertEquals("https://proxy.example.com/v1/chat/completions", AiTranslationService.resolveChatCompletionsUrl("http://proxy.example.com/v1/models"))
+        assertEquals("http://127.0.0.1:11434/v1/models", AiTranslationService.resolveModelsUrl("http://127.0.0.1:11434"))
+        assertEquals("example_token", AiProviderImport.parse("Base URL: https://example.org/v1 API Key: Bearer example_token")?.apiKey)
+        assertEquals("example_token", AiProviderImport.parse("Workbuddy2API\nhttp://proxy.example.com/v1\nkey：example_token模型提供商")?.apiKey)
+    }
+
+    @Test
+    fun rejectsAmbiguousImportsAndUrlCredentials() {
+        assertNull(AiProviderImport.parse("https://one.example/v1\nhttps://two.example/v1\nkey: token"))
+        assertNull(AiProviderImport.parse("https://one.example/v1\nkey: token\nkey: different"))
+        assertNull(AiProviderImport.parse("https://name:pw@example.org/v1\nkey: token"))
+        assertNull(AiProviderImport.parse("https://example.org/v1?key=secret\nkey: token"))
+        assertNull(AiProviderImport.parse("https://example.org/v1"))
+    }
+
+    @Test
+    fun googleQueueStopsOn429AndRespectsLongRetryAfter() = runBlocking {
+        var now = 10_000L
+        val gate = GoogleTranslationGate({ now }, { now += it })
+        var requests = 0
+        val responses = List(6) {
+            async {
+                gate.execute {
+                    requests++
+                    yield()
+                    Result.failure(TranslationRateLimitedException(120, "mock 429"))
+                }
+            }
+        }.awaitAll()
+        assertEquals(1, requests)
+        assertTrue(responses.all { (it.exceptionOrNull() as TranslationRateLimitedException).retryAfterSeconds == 120L })
+        now += 119_500L
+        val blocked = gate.execute { error("must not issue another request") }
+        assertEquals(1L, (blocked.exceptionOrNull() as TranslationRateLimitedException).retryAfterSeconds)
+        now += 500L
+        assertEquals("ok", gate.execute { Result.success("ok") }.getOrThrow())
+    }
+
+    @Test
+    fun googleQueueSpacesRequestsAndResetsBackoffAfterSuccess() = runBlocking {
+        var now = 0L
+        val gate = GoogleTranslationGate({ now }, { now += it })
+        suspend fun limited(): Long {
+            val result = gate.execute { Result.failure(TranslationRateLimitedException(0L, "mock 429")) }
+            return (result.exceptionOrNull() as TranslationRateLimitedException).retryAfterSeconds
+        }
+        assertEquals(120L, gate.retrySeconds("120"))
+        assertEquals(90L, gate.retrySeconds("Thu, 01 Jan 1970 00:01:30 GMT"))
+        assertEquals(0L, gate.retrySeconds(null))
+        assertEquals(0L, gate.retrySeconds("bad header"))
+        assertEquals(30L, limited())
+        now += 30_000L
+        assertEquals(60L, limited())
+        now += 60_000L
+        gate.execute { Result.success("ok") }
+        assertEquals(30L, limited())
+        assertEquals(90_750L, now)
+    }
 
     @Test
     fun resolvesOpenAiCompatibleBaseUrlsCorrectly() {

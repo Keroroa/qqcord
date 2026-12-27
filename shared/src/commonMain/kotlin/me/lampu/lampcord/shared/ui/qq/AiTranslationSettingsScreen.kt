@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import me.lampu.lampcord.shared.state.AI_GLOSSARY_PRESETS
 import me.lampu.lampcord.shared.state.AI_TRANSLATE_PRESETS
+import me.lampu.lampcord.shared.state.AiProviderImport
 import me.lampu.lampcord.shared.state.AiTranslationService
 import me.lampu.lampcord.shared.state.AiTranslationStore
 import me.lampu.lampcord.shared.state.ChannelTranslationContext
@@ -67,6 +68,8 @@ fun AiTranslationSettingsContent(
     navigationStore: NavigationStore = koinInject(),
 ) {
     val scope = rememberCoroutineScope()
+    var importDraft by remember { mutableStateOf<String?>(null) }
+    var pendingImport by remember { mutableStateOf<AiProviderImport?>(null) }
     var showApiKey by remember { mutableStateOf(false) }
     var isTesting by remember { mutableStateOf(false) }
     var testResultText by remember { mutableStateOf<String?>(null) }
@@ -158,7 +161,7 @@ fun AiTranslationSettingsContent(
                 }
                 Text(
                     text = if (settingsStore.aiTranslateEngine == "FREE_GOOGLE") {
-                        "开箱即用，无需 API Key（借鉴 Vencord / Aliucord 方案，开启内置 Clash 加速后国内亦可直连）。"
+                        "无需密钥。Google 限流期间会暂停请求，可选择 AI 大模型 API 使用其他服务。"
                     } else {
                         "接入 DeepSeek / OpenAI / Gemini 等大模型，对游戏黑话、长句和上下文理解更自然。"
                     },
@@ -189,11 +192,11 @@ fun AiTranslationSettingsContent(
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                Text(
-                    text = "快速填充常用服务商：",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                OutlinedButton(
+                    onClick = { importDraft = "" },
+                    enabled = !isFetchingModels && !isTesting,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("粘贴导入提供商配置") }
 
                 Row(
                     modifier = Modifier
@@ -207,6 +210,9 @@ fun AiTranslationSettingsContent(
                         FilterChip(
                             selected = isSelected,
                             onClick = {
+                                if (!isSelected) settingsStore.aiTranslateApiKey = ""
+                                showApiKey = false
+                                modelFetchError = null
                                 settingsStore.aiTranslateApiBaseUrl = preset.baseUrl
                                 settingsStore.aiTranslateModel = preset.defaultModel
                                 testResultText = null
@@ -219,7 +225,12 @@ fun AiTranslationSettingsContent(
                 OutlinedTextField(
                     value = settingsStore.aiTranslateApiBaseUrl,
                     onValueChange = {
-                        settingsStore.aiTranslateApiBaseUrl = it
+                        if ('\n' in it || '\r' in it || it.trim().any { ch -> ch.isWhitespace() }) {
+                            importDraft = it.take(4096)
+                        } else {
+                            settingsStore.aiTranslateApiBaseUrl = it.trim()
+                        }
+                        modelFetchError = null
                         testResultText = null
                     },
                     label = { Text("API Base URL") },
@@ -237,7 +248,8 @@ fun AiTranslationSettingsContent(
                 OutlinedTextField(
                     value = settingsStore.aiTranslateApiKey,
                     onValueChange = {
-                        settingsStore.aiTranslateApiKey = it
+                        settingsStore.aiTranslateApiKey = it.trim()
+                        modelFetchError = null
                         testResultText = null
                     },
                     label = { Text("API Key") },
@@ -577,16 +589,29 @@ fun AiTranslationSettingsContent(
         }
     }
 
+    importDraft?.let { initialText ->
+        ProviderImportDialog(
+            initialText = initialText,
+            onDismiss = { importDraft = null },
+            onVerified = { candidate, models ->
+                pendingImport = candidate
+                fetchedModels = models
+                importDraft = null
+                showModelPickerSheet = true
+            }
+        )
+    }
     if (showModelPickerSheet) {
+        val candidate = pendingImport
         QQModelPickerSheet(
             models = fetchedModels,
-            currentModel = settingsStore.aiTranslateModel,
+            currentModel = if (candidate == null) settingsStore.aiTranslateModel else "",
             onRefresh = {
                 scope.launch {
                     isFetchingModels = true
                     aiTranslationStore.fetchModels(
-                        baseUrl = settingsStore.aiTranslateApiBaseUrl,
-                        apiKey = settingsStore.aiTranslateApiKey,
+                        baseUrl = candidate?.baseUrl ?: settingsStore.aiTranslateApiBaseUrl,
+                        apiKey = candidate?.apiKey ?: settingsStore.aiTranslateApiKey,
                         forceRefresh = true
                     ).onSuccess { fetchedModels = it }
                         .onFailure { showToast(it.message ?: "刷新失败") }
@@ -595,12 +620,19 @@ fun AiTranslationSettingsContent(
             },
             isRefreshing = isFetchingModels,
             onSelect = { modelId ->
+                if (candidate != null) {
+                    showApiKey = false
+                    settingsStore.aiTranslateApiKey = ""
+                    settingsStore.aiTranslateApiBaseUrl = candidate.baseUrl
+                    settingsStore.aiTranslateApiKey = candidate.apiKey
+                    pendingImport = null
+                }
                 settingsStore.aiTranslateModel = modelId
                 testResultText = null
                 modelFetchError = null
                 showModelPickerSheet = false
             },
-            onDismiss = { showModelPickerSheet = false }
+            onDismiss = { pendingImport = null; showModelPickerSheet = false }
         )
     }
 
@@ -855,6 +887,63 @@ fun QQGlossaryExtractSheet(
             }
         }
     }
+}
+
+@Composable
+private fun ProviderImportDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onVerified: (AiProviderImport, List<String>) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var raw by remember { mutableStateOf(initialText) }
+    var fetching by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val config = remember(raw) { AiProviderImport.parse(raw) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("导入模型提供商") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("粘贴 Workbuddy2API 等兼容服务的配置。请确认下方地址可信，再发送密钥获取模型。选中模型后才会保存。")
+                OutlinedTextField(
+                    value = raw,
+                    onValueChange = { raw = it.take(4096); error = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !fetching,
+                    minLines = 3,
+                    maxLines = 5,
+                    visualTransformation = PasswordVisualTransformation(),
+                    placeholder = { Text("服务名称（选填）\nhttps://example.com/v1\nKey：你的密钥") }
+                )
+                if (config != null) {
+                    Text("将连接 ${AiTranslationService.resolveModelsUrl(config.baseUrl)}", style = MaterialTheme.typography.bodySmall)
+                } else if (raw.isNotBlank()) {
+                    Text("请粘贴一个服务地址和一行 Key，公网地址会使用 HTTPS。", color = MaterialTheme.colorScheme.error)
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = config != null && !fetching,
+                onClick = {
+                    val candidate = config ?: return@TextButton
+                    fetching = true
+                    error = null
+                    scope.launch {
+                        val result = AiTranslationService.fetchAvailableModels(candidate.baseUrl, candidate.apiKey)
+                        fetching = false
+                        result.fold(
+                            onSuccess = { onVerified(candidate, it) },
+                            onFailure = { error = it.message ?: "无法获取模型，请检查服务地址和密钥。" }
+                        )
+                    }
+                }
+            ) { Text(if (fetching) "正在验证…" else "验证并选择模型") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 /**

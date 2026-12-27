@@ -344,8 +344,15 @@ object AiTranslationService {
         return stripped.any { it.isLetterOrDigit() }
     }
 
+    fun normalizeApiBaseUrl(rawBaseUrl: String): String {
+        val url = rawBaseUrl.trim().trimEnd('/').removeSuffix("/models")
+        return if (url.startsWith("http://", ignoreCase = true) && !isLocalEndpoint(url)) {
+            "https://" + url.substring(7)
+        } else url
+    }
+
     fun resolveChatCompletionsUrl(rawBaseUrl: String): String {
-        val trimmed = rawBaseUrl.trim().trimEnd('/')
+        val trimmed = normalizeApiBaseUrl(rawBaseUrl)
         if (trimmed.isEmpty()) return "https://api.openai.com/v1/chat/completions"
         if (trimmed.endsWith("/chat/completions", ignoreCase = true)) return trimmed
         if (VERSIONED_ENDPOINT_SUFFIX_REGEX.containsMatchIn(trimmed) ||
@@ -361,7 +368,7 @@ object AiTranslationService {
      */
     fun resolveModelsUrl(rawBaseUrl: String): String {
         val chatUrl = resolveChatCompletionsUrl(rawBaseUrl)
-        return chatUrl.removeSuffix("/chat/completions") + "/models"
+        return chatUrl.dropLast("/chat/completions".length) + "/models"
     }
 
     /**
@@ -408,12 +415,16 @@ object AiTranslationService {
                 }
                 header(HttpHeaders.Accept, "application/json")
             }
-            val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                val err = parseCompletionResponse(body).exceptionOrNull()?.message
-                Result.failure(IllegalStateException("获取模型失败 (${response.status.value}): ${err ?: body.take(120)}"))
+                val message = when (response.status.value) {
+                    401, 403 -> "认证失败，请检查 API Key 和模型访问权限"
+                    404 -> "模型列表地址不存在，请核对 Base URL 或手动填写模型"
+                    429 -> "提供商已限流，请稍后再试"
+                    else -> "获取模型列表失败，请检查服务状态"
+                }
+                Result.failure(IllegalStateException("$message（HTTP ${response.status.value}）"))
             } else {
-                val models = parseModelsResponse(body)
+                val models = parseModelsResponse(response.bodyAsText())
                 if (models.isEmpty()) {
                     Result.failure(IllegalStateException("接口未返回可用模型列表，请手动填写模型名称"))
                 } else {
@@ -423,7 +434,7 @@ object AiTranslationService {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(IllegalStateException("获取模型列表失败: ${e.message ?: "请检查网络或 Base URL"}"))
+            Result.failure(IllegalStateException("无法连接模型服务，请检查 HTTPS 地址、证书及网络"))
         }
     }
 
@@ -824,6 +835,14 @@ object AiTranslationService {
         val masked = maskDiscordTokens(text)
         if (!hasTranslatableContentAfterMasking(masked.maskedText)) return Result.success(text)
 
+        return googleGate.execute {
+            requestGoogleTranslation(masked, tl)
+        }
+    }
+
+    private val googleGate = GoogleTranslationGate()
+
+    private suspend fun requestGoogleTranslation(masked: MaskedDiscordText, tl: String): Result<String> {
         return try {
             val response = httpClient.get("https://translate.googleapis.com/translate_a/single") {
                 parameter("client", "gtx")
@@ -832,22 +851,21 @@ object AiTranslationService {
                 parameter("dt", "t")
                 parameter("q", masked.maskedText)
             }
-            val bodyText = response.bodyAsText()
             if (response.status.value == 429) {
-                val retrySec = response.headers["Retry-After"]?.toLongOrNull()?.coerceIn(3L, 30L) ?: 8L
-                return Result.failure(TranslationRateLimitedException(retrySec, "免费翻译触发频控，请稍后再试"))
+                val retrySec = googleGate.retrySeconds(response.headers["Retry-After"])
+                return Result.failure(TranslationRateLimitedException(retrySec, "Google 翻译已限流（429）"))
             }
             if (!response.status.isSuccess()) {
                 Result.failure(IllegalStateException("免费翻译请求失败 (HTTP ${response.status.value})"))
             } else {
-                parseGoogleTranslateResponse(bodyText).map { translated ->
+                parseGoogleTranslateResponse(response.bodyAsText()).map { translated ->
                     unmaskDiscordTokens(translated, masked.placeholders)
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(IllegalStateException("免费翻译网络失败（可开启内置 Clash 加速）: ${e.message ?: "超时"}"))
+            Result.failure(IllegalStateException("无法连接 Google 翻译，请检查网络后重试"))
         }
     }
 
@@ -1790,7 +1808,7 @@ class AiTranslationStore(
 
         val now = getCurrentTimeMillis()
         val blockedByCooldown = platformSynchronized(lock) {
-            if (now < rateLimitUntilEpochMs) return@platformSynchronized true
+            if (engine == ENGINE_AI_API && now < rateLimitUntilEpochMs) return@platformSynchronized true
             val retryAfter = failedAutoRetryAfter[message.id] ?: 0L
             now < retryAfter
         }
@@ -2467,7 +2485,7 @@ class AiTranslationStore(
                         val expected = latestContentHashByMessage[item.messageId]
                         if (expected == null || expected == itemHash) {
                             processedMessageSignature.remove(item.messageId)
-                            failedAutoRetryAfter[item.messageId] = now + cooldownMs
+                            if (err !is TranslationRateLimitedException) failedAutoRetryAfter[item.messageId] = now + cooldownMs
                             val state = messageStates.getOrPut(item.messageId) { mutableStateOf(AiTranslationState.Idle) }
                             state.value = AiTranslationState.Error(err?.message ?: "翻译失败", silent = true)
                         }
@@ -2556,7 +2574,7 @@ class AiTranslationStore(
                     shouldPersist = true
                 },
                 onFailure = { err ->
-                    if (err is TranslationRateLimitedException) {
+                    if (engine == ENGINE_AI_API && err is TranslationRateLimitedException) {
                         rateLimitUntilEpochMs = maxOf(rateLimitUntilEpochMs, now + err.retryAfterSeconds * 1000L)
                     }
                     allIds.forEach { id ->
@@ -2565,7 +2583,9 @@ class AiTranslationStore(
                             processedMessageSignature.remove(id)
                             val state = messageStates.getOrPut(id) { mutableStateOf(AiTranslationState.Idle) }
                             if (silentError) {
-                                failedAutoRetryAfter[id] = now + AUTO_RETRY_COOLDOWN_MS
+                                if (err !is TranslationRateLimitedException) {
+                                    failedAutoRetryAfter[id] = now + AUTO_RETRY_COOLDOWN_MS
+                                }
                                 state.value = AiTranslationState.Error(err.message ?: "翻译失败", silent = true)
                             } else {
                                 state.value = AiTranslationState.Error(err.message ?: "翻译失败", silent = false)

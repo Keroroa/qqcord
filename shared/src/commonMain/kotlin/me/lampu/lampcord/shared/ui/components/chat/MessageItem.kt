@@ -227,6 +227,8 @@ fun MessageItem(
         settingsStore.aiTranslateModel,
         settingsStore.aiTranslateTargetLang
     ) {
+        // Skip messages that leave the visible list during a quick scroll.
+        if (settingsStore.aiTranslateEngine == "FREE_GOOGLE") kotlinx.coroutines.delay(350)
         aiTranslationStore.requestAutoTranslation(message, isMe)
     }
 

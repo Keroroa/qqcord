@@ -197,6 +197,8 @@ fun QQMessageBubble(
         settingsStore.aiTranslateStyleMode,
         settingsStore.aiTranslateChannelStylesJson
     ) {
+        // Skip messages that leave the visible list during a quick scroll.
+        if (settingsStore.aiTranslateEngine == "FREE_GOOGLE") kotlinx.coroutines.delay(350)
         aiTranslationStore.requestAutoTranslation(
             message = message,
             isMe = isMe,
